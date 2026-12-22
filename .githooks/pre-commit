@@ -1,0 +1,15 @@
+#!/bin/sh
+# dot-claude pre-commit: commit identity, secret/employer-data scan, agent files, contents lists, allow-list,
+# secret-file-guard harness. All of it lives in checks/run.py. Enable once per clone:
+#   git config core.hooksPath .githooks
+# It never skips silently: no Python means the commit fails with the reason.
+cd "$(git rev-parse --show-toplevel)" || exit 1
+if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1; then
+    exec python3 checks/run.py --staged
+elif command -v py >/dev/null 2>&1; then
+    exec py -3 checks/run.py --staged
+elif command -v python >/dev/null 2>&1; then
+    exec python checks/run.py --staged
+fi
+echo "dot-claude pre-commit: no working Python (python3, py, python) on PATH; install Python 3 so the checks can run." >&2
+exit 1

@@ -1,0 +1,27 @@
+name: check
+
+# Same checks as the local pre-commit hook, run on every push and pull request.
+# This is the backstop for a clone whose hook was never enabled and for commits made with --no-verify.
+# A real deny list comes from the repository secret DENY_PATTERNS, never from the repo itself. The fallback is a
+# placeholder that does not match itself, so that the checks also run in forks and pull requests, which do not get secrets.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: checks/run.py --all
+        env:
+          DENY_PATTERNS: ${{ secrets.DENY_PATTERNS || 'example-employer-[t]erm' }}
+        run: python3 checks/run.py --all

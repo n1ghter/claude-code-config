@@ -1,0 +1,36 @@
+# Allow-list: ~/.claude is mostly runtime state (transcripts, caches, memory, plugins).
+# Only what is listed here is tracked; everything else stays local to each machine.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/LICENSE
+!/CLAUDE.md
+!/settings.portable.json
+!/.githooks/
+!/.github/
+!/checks/
+
+!/agents/
+
+!/skills/
+/skills/*
+!/skills/audit-swarm-agents/
+
+!/docs/
+/docs/*
+!/docs/cursorbench.md
+
+!/bin/
+/bin/*
+!/bin/md-toc.py
+
+!/hooks/
+/hooks/*
+!/hooks/secret-file-guard.py
+
+# rules/ is the place for machine-specific instructions (loaded automatically, never tracked).
+.DS_Store
+Thumbs.db
+desktop.ini
+__pycache__/

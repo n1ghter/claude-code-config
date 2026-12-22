@@ -1,0 +1,15 @@
+#!/bin/sh
+# dot-claude post-merge: after a pull, compare this machine's own settings.json and Claude Code version with what
+# the pulled commit expects (checks/run.py --local). A pull does not change settings.json, and an old Claude Code
+# cannot run a new model. git ignores the exit code here: the pull is done, so the message is the point.
+# post-rewrite calls this too, for a pull that really rebases.
+cd "$(git rev-parse --show-toplevel)" || exit 1
+if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1; then
+    exec python3 checks/run.py --local
+elif command -v py >/dev/null 2>&1; then
+    exec py -3 checks/run.py --local
+elif command -v python >/dev/null 2>&1; then
+    exec python checks/run.py --local
+fi
+echo "dot-claude post-merge: no working Python (python3, py, python) on PATH; this machine was NOT checked." >&2
+exit 1

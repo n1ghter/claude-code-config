@@ -1,0 +1,5 @@
+#!/bin/sh
+# dot-claude post-rewrite: `git pull --rebase` with local commits runs this hook, not post-merge.
+# It also runs after `git commit --amend`, where there is nothing new to check.
+[ "$1" = rebase ] || exit 0
+exec sh "$(git rev-parse --show-toplevel)/.githooks/post-merge"

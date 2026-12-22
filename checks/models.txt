@@ -1,0 +1,12 @@
+# Model IDs an agent file may pin (checks/run.py → agents). One ID per line.
+# "legacy" = allowed only in an archived agent (*.md.archived); such a file may also omit effort:.
+# "min=X.Y.Z" = the oldest Claude Code that can run the model; every ID that is not legacy needs it.
+# checks/run.py --local compares the highest one with this machine.
+# On every model release: add the new ID with its min=, re-pin or archive the agents that use the old one, and
+# mark the old ID legacy once no live agent uses it.
+claude-opus-5-6 min=2.1.354
+claude-sonnet-5-6 min=2.1.354
+claude-opus-5-5 legacy
+claude-sonnet-5-5 legacy
+claude-haiku-5-5 min=2.1.293
+claude-fable-5-2 min=2.1.321
