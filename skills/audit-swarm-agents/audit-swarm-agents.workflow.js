@@ -64,16 +64,21 @@ For each file, read just its YAML frontmatter and find the "model:" field. Categ
 
 Return the full absolute path and category for every file found.`, { phase: 'Discover', schema: DISCOVER_SCHEMA, agentType: 'Explore' })
 
+if (!discovery || !discovery.files.length) throw new Error('The Discover agent returned no agent files, so nothing was checked. Run the workflow again.')
+
+const baseName = path => path.split(/[\\/]/).pop()
 const withArchived = Boolean(args && args.archived === true)
 const mapped = discovery.files.filter(f => f.category !== 'other')
+// The agent answers twice, by category and in stalePins; a file named in only one of them is still a stale pin.
+const stalePins = [...new Set([...discovery.files.filter(f => f.category === 'other').map(f => f.path), ...discovery.stalePins])]
 const targets = mapped.filter(f => withArchived || !f.path.endsWith('.archived'))
-if (discovery.stalePins.length) log(`STALE PINS: ${discovery.stalePins.join(', ')}`)
+if (stalePins.length) log(`STALE PINS: ${stalePins.join(', ')}`)
 log(`Found ${discovery.files.length} agent files; ${mapped.length} map to a model with an official prompting guide (Opus 5.6 / Sonnet 5.6 / Fable 5.2 / Haiku 5.5). Checking ${targets.length}${withArchived ? '' : ' live ones; pass args { archived: true } for the archived files too'}.`)
 
 phase('Propose')
 
 function proposePrompt(path, category) {
-  const agentName = path.split('/').pop().replace(/\.md(\.archived)?$/, '')
+  const agentName = baseName(path).replace(/\.md(\.archived)?$/, '')
   const guideUrl = GUIDE_URLS[category]
   return `Fetch two pages as raw markdown with curl and read them. Do not use WebFetch: its summaries have fabricated doc content in this setup. Do not rely on what you already know about these pages, because they change.
 - The model's prompting guide: curl -sL ${guideUrl}.md
@@ -92,20 +97,28 @@ Do not edit any file: return your proposal through the structured output, and th
 }
 
 const proposals = await parallel(targets.map(t => () =>
-  agent(proposePrompt(t.path, t.category), { phase: 'Propose', label: t.path.split('/').pop(), schema: PROPOSE_SCHEMA, agentType: 'Plan' })
+  agent(proposePrompt(t.path, t.category), { phase: 'Propose', label: baseName(t.path), schema: PROPOSE_SCHEMA, agentType: 'Plan' })
     .then(result => (result ? { path: t.path, category: t.category, ...result } : null))
 ))
+const checked = proposals.filter(Boolean)
+const unchecked = targets.filter((_, i) => !proposals[i]).map(t => t.path)
+if (unchecked.length) log(`NOT CHECKED, because the agent failed or was skipped: ${unchecked.map(baseName).join(', ')}`)
 
 // The rule is enforced here, not only asked for in the prompt: no observed failure, no addition.
-for (const p of proposals.filter(Boolean)) {
-  if (p.proposedAddition && !/swarm-experiment-log|agent-memory/.test(p.observedFailure)) {
-    log(`Dropped an addition without the source of an observed failure: ${p.path.split('/').pop()}`)
+// "None found in swarm-experiment-log.md" names the source, but it is not a failure.
+const DENIAL = /^(there (is|are|was|were) )?(none|n\/a|nothing|no (\w+ ){0,3}(failures?|entry|entries|records?)|not (found|recorded|seen|observed|applicable))\b(?!:)/i
+const isEmpty = text => /^\W*(none|n\/a|nothing)?\W*$/i.test(text)
+for (const p of checked) {
+  const failure = p.observedFailure.trim()
+  if (!isEmpty(p.proposedAddition) && (!/swarm-experiment-log|agent-memory/.test(failure) || DENIAL.test(failure))) {
+    log(`Dropped an addition without an observed failure and its source: ${baseName(p.path)}, observedFailure was ${JSON.stringify(failure)}`)
     p.proposedAddition = ''
-    p.needsChange = Boolean(p.proposedRemoval)
   }
+  // The texts decide, not the flag: an agent can fill one and forget the other.
+  p.needsChange = !isEmpty(p.proposedRemoval) || !isEmpty(p.proposedAddition)
 }
 
-const changesNeeded = proposals.filter(Boolean).filter(p => p.needsChange)
-log(`${changesNeeded.length} of ${proposals.filter(Boolean).length} checked files have a proposed change. Nothing was applied: the main session reviews these with the user and applies the accepted ones in one commit.`)
+const changesNeeded = checked.filter(p => p.needsChange)
+log(`${changesNeeded.length} of ${checked.length} checked files have a proposed change. Nothing was applied: the main session reviews these with the user and applies the accepted ones in one commit.`)
 
-return { discovered: discovery.files, stalePins: discovery.stalePins, proposals: changesNeeded }
+return { discovered: discovery.files, stalePins, unchecked, proposals: changesNeeded }
