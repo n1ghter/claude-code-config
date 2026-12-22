@@ -1,7 +1,7 @@
 # Global user memory
 
 <!-- PERSONAL SUB-AGENT SWARM — SSOT for routing. Opus 5.6 ladder (Low / Medium / High) + Sonnet 5.6 High as the 2nd review finder + the refuter on Opus 5.6 low.
-     Moved to 5.6 on 2026-12-22. Numbers, decisions and history: ~/.claude/docs/cursorbench.md -->
+     Moved to 5.6 on 2026-12-22. Numbers and decisions: ~/.claude/docs/cursorbench.md -->
 
 ## Agent routing (you = Agent 0)
 
@@ -24,7 +24,7 @@ review only:  Opus_Low_Refuter = refuter · Sonnet_High = 2nd finder
 
 ### What the ladder rests on
 
-Before any routing, rung or cost claim read `docs/cursorbench.md`: *Ladder on 5.6* (decisions and reasons) and *Figures*.
+Before any routing, rung or cost claim read `~/.claude/docs/cursorbench.md`: *Ladder on 5.6* (decisions and reasons) and *Figures*.
 
 - **Opus 5.6 is almost flat from low to high** (four benchmarks): Medium scores the same as Low for 1.05–1.13× the cost; High adds about 2 points on three of the four for 1.33–1.51×; Extra High adds 0–2 more for 1.4–1.7×. Max adds 3–4 points on two of them for ~5× and 9 on hard reasoning for 18×, but nothing on ordinary pull requests (+0.3 at 7×). So when a result is poor, fix the brief before you raise the rung.
 - **Fable 5.2 is no longer a step up:** High scores below Opus 5.6 Low on all four at 4.6–6.5× its cost, and Fable Max below Opus Max. It is only a *different* model.
@@ -42,7 +42,7 @@ Before any routing, rung or cost claim read `docs/cursorbench.md`: *Ladder on 5.
 | adversarial review | finders → `Agent_Opus_Medium` (large/cross-module → `Agent_Opus_High`) **+ `Agent_Sonnet_High`**; refuters → `Agent_Opus_Low_Refuter`, one per high/medium finding; security-flagged findings → refuted by `Agent_Opus_High`. Protocol below |
 | whole-subsystem autonomous build · epic monolith→services | Claude Code **`ultracode` session** only (not a one-shot subagent) |
 
-**Classifiers.** Every current model runs safety classifiers. On the 5.6 models `cyber` allows finding and fixing flaws in code and blocks most other security work, defensive work included; research near cryptanalysis is refused more often than on 5.5. **In a subagent there is no prompt:** with my `switchModelsOnFlag: false` (**Ask each time**) a flagged subagent fails with `Agent terminated early due to an API error: …` (read the cause after the colon: a usage limit looks the same), nothing runs silently on an older model, and the orchestrator re-routes or narrows scope. The main seat asks before switching. Haiku 5.5 has no fallback and a retry refuses again. Fable's own safeguards block penetration testing, exploit generation and most research biology. On a refusal, re-route or narrow scope; never reword to get past it. Fallback targets per model: `docs/cursorbench.md`. The docs name `max` effort for "finding security vulnerabilities"; security stays on High by my choice, with per-call `effort: "max"` for an audit where the margin matters.
+**Classifiers.** Every current model runs safety classifiers. On the 5.6 models `cyber` allows finding and fixing flaws in code and blocks most other security work, defensive work included; research near cryptanalysis is refused more often than on 5.5. **In a subagent there is no prompt:** with my `switchModelsOnFlag: false` (**Ask each time**) a flagged subagent fails with `Agent terminated early due to an API error: …` (read the cause after the colon: a usage limit looks the same), nothing runs silently on an older model, and the orchestrator re-routes or narrows scope. The main seat asks before switching. Haiku 5.5 has no fallback and a retry refuses again. Fable's own safeguards block penetration testing, exploit generation and most research biology. On a refusal, re-route or narrow scope; never reword to get past it. Fallback targets per model: `~/.claude/docs/cursorbench.md`. The docs name `max` effort for "finding security vulnerabilities"; security stays on High by my choice, with per-call `effort: "max"` for an audit where the margin matters.
 
 ### Driver seat — ADVISE ME (no seat is pinned here)
 
@@ -69,7 +69,7 @@ Before any routing, rung or cost claim read `docs/cursorbench.md`: *Ladder on 5.
 
 ### Adversarial review
 
-- **Finders: `Agent_Opus_Medium` (large/cross-module → `Agent_Opus_High`) + `Agent_Sonnet_High`, one identical brief.** In my own paired comparison Sonnet found more true findings that nobody else had than a second Opus run did, mostly small ones: it adds breadth more than severity. High effort found slightly more than medium, also mostly small defects, so medium stays the default.
+- **Finders: `Agent_Opus_Medium` (large/cross-module → `Agent_Opus_High`) + `Agent_Sonnet_High`, one identical brief.** In my own paired comparison on the 5.5 models Sonnet found more true findings that nobody else had than a second Opus run did, mostly small ones: it adds breadth more than severity. On 5.6 high effort found slightly more than medium, also mostly small defects, so medium stays the default.
 - **A second Opus finder only for large or high-stakes diffs** (cross-module, security-adjacent, a risky push of my own). It often finds true issues that the other two missed, but it costs a full extra finder run. Same-model reruns share blind spots: gain from 1→2 is large, past 3 it flattens. With two Opus runs, vary nothing — one identical brief for every finder.
 - **Parallel finders report only — say so in the brief,** because their bodies fix by default. Two finders editing one tree race each other and change the other's input; the main session applies fixes once, after refutation. A review agent working alone **fixes directly** when the fix is unambiguous and in scope — I prefer changes applied, not queued. Judgment calls and out-of-scope items stay findings. Finders hold `Edit`/`Write` on purpose.
 - **Refuter: `Agent_Opus_Low_Refuter`, one per high/medium finding.** Protocol and output (`VERDICT: refuted | holds | unverified` · `EVIDENCE` · `WHY`) live in its body. Write/Edit/NotebookEdit are denied, Bash remains (`curl` for URL sources) — not truly read-only.
@@ -87,13 +87,13 @@ Before any routing, rung or cost claim read `docs/cursorbench.md`: *Ladder on 5.
 - **No same-tier delegate** unless fan-out / context isolation / worktree. @-mention overrides.
 - Prefer tools over pure reasoning on multi-file work.
 - **Quarantine** `~/.claude/agents/` edits: N read-only proposers → one apply.
-- **Never override an agent's `model` via the Agent tool — the model belongs to the agent file** (an override drives one model with another's prompt and reconstructs banned rungs). Need another rung? Write an agent file for it. Exceptions: `agent()` in a workflow script, where per-call `model` is the only mechanism, and `effort: "max"` on `Agent_Opus_High` for the escalation or the security audit described above.
+- **Never override an agent's `model` via the Agent tool — the model belongs to the agent file** (an override drives one model with another's prompt). Need another rung? Write an agent file for it. Exceptions: `agent()` in a workflow script, where per-call `model` is the only mechanism, and `effort: "max"` on `Agent_Opus_High` for the escalation or the security audit described above.
 - **On a model release, a benchmark refresh or a new Claude Code default:** follow the checklist in `~/.claude/README.md` → *On a model release*. Its point: check what actually **runs** (`message.model` in a transcript, the seat's effort), not what is configured. A saved effort does not carry over to a new model ID and nothing announces it.
 - Mid-session `/model` switch reprocesses history without transferring prompt cache — avoid; use subagents instead. Changing effort keeps the cache on every current model on a subscription (code.claude.com/docs/en/prompt-caching), so a step up in effort is the cache-free lever.
 
 ### Engineering (every agent, every project)
 
-Both ideas come from unclebob/ub-mode (2026-10, no licence, so they are reworded here) and were checked against my own data. They were kept because they *verify*. Rules that *prescribe code shape* were rejected: hard CRAP gates, ritual TDD, small functions on principle. An agent applies those literally and games metric gates.
+Both ideas come from unclebob/ub-mode (MIT), are worded differently here, and were checked against my own data. They were kept because they *verify*. Rules that *prescribe code shape* were rejected: hard CRAP gates, ritual TDD, small functions on principle. An agent applies those literally and games metric gates.
 
 - **Attack the premise before a third fix.** When two fixes that rest on the same assumption fail the same check, stop. Write that assumption down in one sentence and test it before any further fix.
   - Why: fixes stacked on a wrong premise each open a new hole. I have seen a long chain of fix → review rounds each open one, until a single audit that questioned the premise closed almost all of them.

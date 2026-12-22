@@ -1,8 +1,8 @@
 # claude-code-config
 
-My Claude Code setup: a small set of subagents with explicit models and efforts, a hook that keeps secrets out of transcripts, and
-checks that fail when a setting silently stops working. It is a cleaned snapshot of the private repository that I check out as
-`~/.claude` on my machines.
+My Claude Code setup: a small set of subagents with explicit models and efforts, a hook that stops the common ways of printing
+a secret into a transcript, and checks that fail when a setting silently stops working. It is a cleaned snapshot of the private
+repository that I check out as `~/.claude` on my machines.
 
 The idea behind it: **a rule that must hold belongs in a hook or a check, not only in the instructions.** Text is for judgment.
 
@@ -23,12 +23,12 @@ The idea behind it: **a rule that must hold belongs in a hook or a check, not on
 |---|---|
 | `CLAUDE.md` | Global instructions: when to delegate, to which agent, and how reviews work |
 | `agents/` | The subagents. `Explore.md` replaces the built-in Explore with a cheap read-only search on Haiku |
-| `hooks/secret-file-guard.py` | PreToolUse hook that stops a credentials file or a secret variable being printed into a transcript. It fails closed |
-| `settings.portable.json` | The settings that are the same on every machine, the hook included |
+| `hooks/secret-file-guard.py` | PreToolUse hook that stops the common ways of printing a credentials file or a secret variable into a transcript. Its limits are in its docstring |
+| `settings.portable.json` | The settings that are the same on all my machines, the hook included. They are my choices, see *Use it* |
 | `checks/`, `.githooks/`, `.github/workflows/` | The checks below, the git hooks that run them, and the same checks in GitHub Actions |
 | `skills/audit-swarm-agents/` | Skill and workflow that check the agent files against Anthropic's current guides. It proposes, a person applies |
 | `docs/cursorbench.md` | The benchmark notes behind the choice of models and efforts |
-| `bin/md-toc.py` | Inserts or refreshes the contents list of a long markdown file |
+| `bin/md-toc.py` | Inserts the contents list of a long markdown file, or refreshes it where it stands |
 
 How a review runs: two finders on different models read the same diff with the same brief and only report. One refuter per serious
 finding tries to disprove it and must quote the source line. The main session opens the source itself and applies the fixes once.
@@ -40,35 +40,47 @@ Take the parts you like; do not check this out over an existing `~/.claude`, bec
 - **An agent:** copy its file from `agents/` to `~/.claude/agents/`. The Opus 5.6 and Sonnet 5.6 agents need the Claude Code version
   that `min=` in `checks/models.txt` names; an older one fails with an API error.
 - **The secret guard:** copy `hooks/secret-file-guard.py` to `~/.claude/hooks/` and merge the `hooks` block of `settings.portable.json`
-  into your `settings.json`. **On Windows** use `py -3` instead of `python3`: there `python3` is often only the Microsoft Store stub, and
-  with `onFailure: "block"` every Bash, Read and Grep call would be blocked. The guard catches the common accident; it is not a sandbox.
+  into your `settings.json`. It needs Python 3.9 and Claude Code 2.1.295 or newer: `onFailure: "block"` makes it fail closed, and
+  an older version ignores that key, so a broken guard lets every call through.
+  **On Windows** use `py -3` instead of `python3`: there `python3` is often only the Microsoft Store stub, and
+  with `onFailure: "block"` every Bash, Read and Grep call would be blocked. The guard catches the common accident; it is not a sandbox:
+  it works from lists of commands, files and variables, and such lists are never complete.
+- **The other settings:** read them before you copy them. `cleanupPeriodDays: 365` keeps transcripts for a year instead of 30 days,
+  which also keeps everything that was ever printed into them. `idleCompaction: false` and `switchModelsOnFlag: false` turn off two
+  things Claude Code does by itself. `skipWorkflowUsageWarning` is not in the settings reference; leave it out if you want the
+  usage warning before a workflow.
 - **The whole layout,** for a repository of your own: `.gitignore` is an allow-list, so transcripts, memory, plugins and
   `settings.json` stay untracked. Run `git config core.hooksPath .githooks`, and put the terms that must never be committed (one regex
   per line) into `~/.config/dot-claude/deny-patterns.txt` and the repository secret `DENY_PATTERNS`. Without the file the hooks refuse
-  to commit.
+  to commit. Without the secret GitHub Actions says in a notice that it did not look for such terms.
 
 ## Checks (deterministic, not by convention)
 
-`checks/run.py` is the single entry point. It runs on every commit through `.githooks/pre-commit` and on every
-push in GitHub Actions (`.github/workflows/check.yml`). It fails loudly and never skips:
+`checks/run.py` is the single entry point; it needs git and Python 3.9 or newer. `.githooks/pre-commit` runs it on what you
+commit, `pre-push` on the files and the history of the commits you push, and GitHub Actions does the same after the push
+(`.github/workflows/check.yml`, on Ubuntu, macOS and Windows). A check that cannot run fails or says so; it never skips silently.
+Only a branch or an old commit without a `.githooks` folder runs no hooks at all, because git reads them from the checked-out files:
 
 | Check | What it enforces |
 |---|---|
-| identity | Commit email is a GitHub noreply address, so no work or private address reaches history |
-| scan | No secrets or absolute user paths; no terms from a private deny list |
-| agents | Every agent file has `name` (equal to its file name), `description`, `model` and `effort`; `model` is listed in `checks/models.txt` (archived files may pin a model marked `legacy`); `effort` is one of low, medium, high, xhigh, max |
+| identity | The email of every author, committer and tagger is a GitHub noreply address, so no work or private address reaches history |
+| scan | No tokens and passwords in the formats it knows, no absolute user paths or e-mail addresses; no terms from a private deny list. Commit messages too, and with `--all` every file version in the history, tag messages and the names of branches and tags. A line that ends in `scan:ignore` may hold a path, an address or a made-up password, never a token or a term |
+| agents | Every agent file has `name` (equal to its file name), `description`, `model` and `effort`; `model` is listed in `checks/models.txt` (archived files may pin a model marked `legacy`); `effort` is one of low, medium, high, xhigh, max; the header uses only simple forms of YAML that every parser reads |
 | toc | Every markdown file with a contents list is up to date |
 | allowlist | Every path the `.gitignore` allow-list names exists |
 | guard | `hooks/secret-file-guard.py` still denies and allows what `checks/test_secret_guard.py` expects |
-| wiring | `settings.portable.json` runs the guard on Bash, Read, Grep and PowerShell with `onFailure: "block"` and a timeout of at least 10 s |
-| selftest | `checks/test_run.py`: the agents, wiring and `--local` rules fail when they should |
+| wiring | `settings.portable.json` runs the guard on Bash, Read, Grep and PowerShell with `onFailure: "block"` and a timeout of at least 10 s, and the command is the guard and nothing else |
+| selftest | `checks/test_run.py`: every check above and every `--local` check fails when it should, the git hooks call them, and `bin/md-toc.py` changes nothing but the list. A commit or a push runs it only when it changes one of these files |
 
 These checks see the repository only. **`checks/run.py --local`** checks the machine. Its own `settings.json` must have
 the same plain top-level values, spawn depth, subagent model and effort level as `settings.portable.json`, and a
-working guard hook; `CLAUDE_CODE_EFFORT_LEVEL` must not be set (it overrides the effort of every agent file); the
-terminal `claude` and the desktop app must be at least the highest `min=` version in `checks/models.txt`.
-`.githooks/post-merge` and `post-rewrite` run it after a pull that merges or rebases without a conflict. A failure there does not undo the pull: read the message and fix the machine. An unknown desktop version is
-reported as a failure too; open a session in the updated app and run it again.
+guard hook that denies a test call when it is run as configured; `CLAUDE_CODE_EFFORT_LEVEL` must not be set (it overrides
+the effort of every agent file); the terminal `claude` and the desktop app must be at least the highest `min=` version in
+`checks/models.txt`.
+If the version of one of the two cannot be read, because it is not installed or has not run yet, that is a note; if neither
+can, it is a failure. `.githooks/post-merge` and `post-rewrite` run it after a pull. Run it by hand after a merge that stopped at a
+conflict, and after a `git pull --rebase` that found all your commits on the server already: git runs no hook then.
+A failure there does not undo the pull: read the message and fix the machine.
 
 ## On a model release
 
@@ -89,7 +101,8 @@ Order matters: an older Claude Code cannot run a new model, and every agent pinn
 
 It runs fail-closed, so a guard that crashes blocks every Bash, Read and Grep call, including the ones needed to fix it. Edit a copy,
 test it with `GUARD_PATH=<copy> python3 checks/test_secret_guard.py`, and only then move it into place. If it is already broken, start
-Claude Code once with `claude --settings '{"disableAllHooks": true}'` and repair it there.
+Claude Code once with `claude --settings '{"disableAllHooks": true}'` and repair it there. Windows PowerShell can lose the
+inner quotes: save the JSON to a file there and pass its path instead.
 
 ## Licence
 

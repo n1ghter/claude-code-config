@@ -16,7 +16,7 @@ Why the agents in this repository run on these models and efforts. The routing i
 
 | Piece | Runs on | Why |
 |---|---|---|
-| Opus Low / Medium / High | Opus 5.6 at low, medium, high | Better than 5.5 at the same effort on all four benchmarks; Medium and High are cheaper too |
+| Opus Low / Medium / High | Opus 5.6 at low, medium, high | Better than 5.5 at the same effort on all four benchmarks. Medium and High are also cheaper; Low costs more on three of the four |
 | Second review finder | Sonnet 5.6 high | A different model finds different defects; High is its rung for that |
 | Refuter | Opus 5.6 low | One claim, a few reads. In my own comparison as accurate as 5.5 low |
 | Explore | Haiku 5.5 medium | Code search is cheap to check, and there is no Haiku 5.6 |
@@ -24,18 +24,18 @@ Why the agents in this repository run on these models and efforts. The routing i
 | Step above High | a new approach first, then `Agent_Opus_High` with per-call `effort: "max"` | Max helps on hard reasoning, hardly on ordinary pull requests |
 
 Tried and dropped: Extra High (0-2 points over High for 1.4-1.7x the $), Fable 5.2 as a step up (High scores below Opus 5.6 Low
-on all four benchmarks at a multiple of the cost), Sonnet as the cheap floor (it broke a stated interface contract that Opus Low
-kept), Haiku as the refuter (no more accurate, at more tokens).
+on all four benchmarks at a multiple of the cost). Tried in October on the 5.5 models and not again since: Sonnet as the cheap floor
+(it broke a stated interface contract that Opus Low kept) and Haiku as the refuter (no more accurate, at more tokens).
 
-**Two runs find more than one run at a higher effort, and cost more.** For a small budget raise the effort. When a miss is
-expensive, add a second run, best on another model.
+**A second run finds a little more than a higher effort, and costs more.** That is the result of a small test of my own, and the
+difference was a few points. For a small budget raise the effort. When a miss is expensive, add a second run, best on another model.
 
 ## Figures
 
 Sources, read on 2026-12-21: CursorBench 4.1 (cursor.com/evals) and the chart data in Anthropic's launch post of Opus 5.6 and
 Sonnet 5.6 (FrontierCode 2.0, Artificial Analysis v5.1, and Materials, an internal Anthropic benchmark). The $ of the 5.6 models on
 FrontierCode, AA and Materials come from Anthropic. $ are list prices per task. Gaps under about 2 points are noise, and
-different versions of a benchmark cannot be compared. Of the 5.5 models only High is shown.
+different versions of a benchmark cannot be compared. Of Opus 5.5 and Sonnet 5.5 only High is shown.
 
 | Model · effort | CB 4.1 % | $ | output tok | steps | FrontierCode 2.0 % | $ | AA v5.1 | $ | Materials | $ |
 |---|---|---|---|---|---|---|---|---|---|---|
