@@ -1,35 +1,45 @@
 #!/usr/bin/env python3
 """Deterministic checks for this repo. Run by the git hooks and by CI.
 
-  python3 checks/run.py --staged      # pre-commit: the index (exactly what will be committed) + commit identity
-  python3 checks/run.py --msg FILE    # commit-msg: the commit message
-  python3 checks/run.py --all         # CI: every tracked file, every identity, every commit message
-  python3 checks/run.py --local       # this machine: its own settings.json and Claude Code version (never in CI)
+  python3 checks/run.py --staged        # pre-commit: the index (exactly what will be committed) + commit identity
+  python3 checks/run.py --msg FILE      # commit-msg: the commit message
+  python3 checks/run.py --all           # CI: every tracked file on disk, and the history of HEAD and of all tags
+  python3 checks/run.py --all REV...    # pre-push: the files of these commits, not of the disk, and their history
+  python3 checks/run.py --local         # this machine: its own settings.json and Claude Code version (never in CI)
+
+Needs git and Python 3.9 or newer, nothing else.
 
 Checks:
-  identity   author and committer email must be GitHub noreply addresses (git var, so env and --author count)
-  scan       secrets, absolute user paths, and a deny list of employer/project terms in file content, file
-             paths and commit messages. The deny list is kept OUT of the repo: env DENY_PATTERNS (CI secret)
-             or ~/.config/dot-claude/deny-patterns.txt. Patterns are case-insensitive unless they opt out
-             with (?-i:...). A line ending in "scan:ignore" is exempt from the secret patterns only.
+  identity   author, committer and tagger email must be GitHub noreply addresses (git var, so env and --author count)
+  scan       tokens, personal paths and e-mail addresses, and a deny list of employer/project terms, in file
+             content, file names and commit messages; with --all also in every version a file ever had, in tag
+             messages and in the names of pushed branches and tags. The scan knows common formats, not
+             every secret. The deny list is kept OUT of the repo: env DENY_PATTERNS
+             (CI secret) or ~/.config/dot-claude/deny-patterns.txt. Patterns are case-insensitive unless they opt
+             out with (?-i:...). A line ending in "scan:ignore" may hold a path, an address or what only looks like a
+             credential (CREDENTIALS), never a known token format or a term.
   agents     agents/*.md and *.md.archived: name == file name, description, model listed in
-             checks/models.txt, a valid effort (archived files pinned to a legacy model may omit it)
+             checks/models.txt, a valid effort (archived files pinned to a legacy model may omit it), and a header
+             in simple forms of YAML that every parser reads (see YAML_VALUE)
   toc        markdown files with a TOC marker are up to date (bin/md-toc.py --check)
   allowlist  every literal path the .gitignore allow-list names is tracked
   guard      hooks/secret-file-guard.py passes checks/test_secret_guard.py
   wiring     settings.portable.json runs the guard fail-closed on every tool it covers
-  selftest   checks/test_run.py: the agents, wiring and local checks fail when they should
+  selftest   checks/test_run.py: every check above and every --local check fails when it should, the git hooks call
+             them, and bin/md-toc.py (it takes seconds, so a commit or a push runs it only when it changes one of these)
 
 --local checks (pull does not merge settings.portable.json, and an old Claude Code cannot run a new model):
   settings   this machine's settings.json has the same plain top-level values, spawn depth, subagent model and effort
              level for that model as settings.portable.json (only those keys are read and printed), and
              CLAUDE_CODE_EFFORT_LEVEL, which overrides every agent's effort, is not set
-  wiring     the same guard wiring as above, in settings.json (the command itself may differ)
+  wiring     the same guard wiring as above, in settings.json (the command itself may differ), and that command
+             really denies a call that reads a credentials file
   version    the terminal `claude` and the newest desktop session are at least the highest min= in models.txt
   testguard  hooks/test_local_test_guard.py passes, on a machine that has it
 
 Nothing is skipped: a missing deny list, a missing guard, an unreadable file or a crashing check is a failure.
-One exception, printed as a note: without a `claude` on PATH, --local checks the version of the desktop app only.
+Exceptions, each printed as a note: --local checks only the Claude Code it finds (terminal, desktop app or both), and
+nothing in a clone that is not this machine's Claude Code folder.
 Exit 0 = all passed, 1 = something failed (every failure is printed).
 """
 import json
@@ -44,22 +54,48 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FAILS = []
+HISTORY_START = []  # e.g. ["^<commit>"]: the history scan then starts after that commit
 
-SECRET_PATTERNS = [
+TOKENS = [
     (r"gh[opsur]_[A-Za-z0-9]{30,}", "GitHub token"),
     (r"github_pat_[A-Za-z0-9_]{30,}", "GitHub fine-grained token"),
-    (r"glpat-[A-Za-z0-9_-]{20,}", "GitLab token"),
-    (r"sk-ant-[A-Za-z0-9_-]{20,}", "Anthropic API key"),
-    (r"xox[abprs]-[A-Za-z0-9-]{10,}", "Slack token"),
-    (r"AKIA[0-9A-Z]{16}", "AWS access key"),
+    (r"\bgl(?:pat|oas|dt|rt|rtr|cbt|ptt|ft|imt|agent|soat|ffct)-[A-Za-z0-9_.-]{20,}", "GitLab token"),
+    (r"\bsk-(?:ant|proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|\bsk-[A-Za-z0-9]{32,}", "Anthropic or OpenAI API key"),
+    (r"\bxox[abeprs]-[A-Za-z0-9-]{10,}|hooks\.slack\.com/services/\w+/\w+/\w+", "Slack token"),
+    (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}", "AWS access key"),
+    (r"\bAIza[A-Za-z0-9_-]{35}", "Google API key"),
+    (r"\bnpm_[A-Za-z0-9]{36}", "npm token"),
+    (r"\bhf_[A-Za-z0-9]{30,}", "Hugging Face token"),
+    (r"\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}", "Stripe key"),
+    (r"\bATATT[A-Za-z0-9_=-]{20,}", "Atlassian token"),
+    (r"\bsntry[su]_[A-Za-z0-9+/=_-]{30,}", "Sentry token"),
+    (r"\bsq[apu]_[a-f0-9]{40}", "SonarQube token"),
+    (r"\bctx7sk-[A-Za-z0-9-]{20,}", "Context7 key"),
     (r"eyJ[\w-]{10,}\.[\w-]{10,}\.", "JWT"),
     (r"-----BEGIN [A-Z ]*PRIVATE KEY-----", "private key"),
-    (r"(?i)(?:password|passwd|api[_-]?key|secret|token|(?<![a-z])pat(?![a-z]))\w*['\"]?\s*[:=]\s*['\"]?"
+]
+# These see a credential in what stands around it, so they can be wrong. PASS and PWD count only in an environment file.
+CREDENTIALS = [
+    (r"(?i)(?:password|passwd|api[_-]?key|secret|token|(?<![a-z])pat(?![a-z]))\w*['\"]?\s*[:=]\s*['\"]?(?!claude-)"
      r"(?=[A-Za-z0-9_\-+=]*[0-9])(?=[A-Za-z0-9_\-+=]*[A-Za-z])[A-Za-z0-9_\-+=]{12,}", "credential assignment"),
-    (r"/Users/(?!Shared/)[A-Za-z][\w.-]*/", "absolute macOS user path"),
+    (r"(?i)(?:password|passwd|api[_-]?key|secret|token)\w*['\"]?\s*[:=]\s*(['\"])(?!claude-)(?=[^'\"]*[0-9])(?=[^'\"]*[A-Za-z])"
+     r"[^\s'\"$<>{}()\\]{8,}\1", "quoted credential"),
+    (r"^\s*(?:export\s+)?[A-Z0-9_]*(?:PASS|PWD|SECRET|TOKEN|API_?KEY)\w*=(?!/)(?=\S*[0-9])(?=\S*[A-Za-z])"
+     r"[^\s'\"$<>{}()\\]{8,}", "credential in an environment file"),
+    (r"(?i)^\s*(?:-\s+)?[\w.-]*(?:password|passwd|secret|token|api[_-]?key)\w*:\s+(?!/|claude-)(?=\S*[0-9])(?=\S*[a-z])"
+     r"[^\s'\"$<>{}()\\,;]{8,}\s*$", "credential in a configuration file"),
+    (r"(?i)\bbearer\s+(?!claude-)(?=\S*[0-9])[A-Za-z0-9._~+/-]{20,}|\bbasic\s+(?=\S*[0-9])[A-Za-z0-9+/]{20,}={0,2}(?![\w.-])",
+     "authorization header"),
+    (r"://[^\s/:@'\"`$<>{}]*:[^\s/:@'\"`$<>{}]+@", "password in a URL"),
+]
+START = r"(?:(?<![\w.])|(?<=\s-\w))"  # of an absolute path: not inside a URL, but also right after a flag such as -I
+PERSONAL = [
+    (START + r"(?<!\b[A-Za-z]:)/Users/(?!Shared\b)[A-Za-z][\w.-]*", "absolute macOS user path"),
     (r"(?i)\b[A-Z]:[\\/]+Users[\\/]+\w", "absolute Windows user path"),
-    (r"/home/[a-z][\w.-]*/", "absolute Linux user path"),
+    (START + r"/home/[a-z][\w.-]*", "absolute Linux user path"),
     (r"-Users-[A-Za-z][\w.]*-[A-Za-z]", "encoded user path (Claude project folder name)"),
+    (r"(?i)\b(?!git@|noreply@)[\w.+-]+@(?!\dx\.|(?:[\w-]+\.)*(?:example\.\w+|noreply\.github\.com)\b)[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b",
+     "e-mail address"),
 ]
 NOREPLY = re.compile(r"^(?:\d+\+)?[A-Za-z0-9-]+(?:\[bot\])?@users\.noreply\.github\.com$|^noreply@github\.com$")
 IGNORE_MARK = "scan:ignore"
@@ -72,10 +108,10 @@ def fail(check, msg):
 
 
 def decode(blob):
-    """Text of a file as git stores it: UTF-16 with a BOM is decoded as such, so it cannot hide from the scan."""
+    """Text of a file as git stores it. UTF-16 must not hide from the scan; without a BOM its ASCII part is enough."""
     if blob[:2] in (b"\xff\xfe", b"\xfe\xff"):
         return blob.decode("utf-16", "replace")
-    return blob.decode("utf-8", "replace")
+    return blob.replace(b"\0", b"").decode("utf-8", "replace")
 
 
 def run(cmd, data=None, timeout=None):
@@ -84,32 +120,51 @@ def run(cmd, data=None, timeout=None):
 
 
 def git(*args):
-    rc, out, err = run(["git", "-C", str(ROOT), "-c", "core.quotepath=false", *args])
+    rc, out, err = run(["git", "-C", str(ROOT), "-c", "core.quotepath=false", "-c", "log.showSignature=false", *args])
     if rc != 0:
         raise RuntimeError(f"git {' '.join(args)}: {err.strip()}")
     return out
 
 
-def git_bytes(*args):
-    r = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True)
+def git_bytes(*args, data=None):
+    r = subprocess.run(["git", "-C", str(ROOT), *args], input=data, capture_output=True)
     if r.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)}: {r.stderr.decode('utf-8', 'replace').strip()}")
     return r.stdout
 
 
-def tracked(staged):
-    """(path, text) pairs: the index for --staged (only files this commit adds or changes), else every tracked file."""
-    if staged:
-        names = [n for n in git("diff", "--cached", "--name-only", "-z", "--diff-filter=d").split("\0") if n]
-    else:
-        names = [n for n in git("ls-files", "-z").split("\0") if n]
-    for n in names:
-        blob = git_bytes("show", f":{n}") if staged else (ROOT / n).read_bytes()
-        yield n, decode(blob)
+# One state of the files is named by `rev`: None = the files on disk, "" = the index, otherwise a commit.
+
+def files(rev, *folders):
+    """The tracked paths."""
+    out = git("ls-tree", "-r", "-z", "--name-only", rev, *folders) if rev else git("ls-files", "-z", *folders)
+    return [n for n in out.split("\0") if n]
 
 
-def index_text(path):
-    return decode(git_bytes("show", f":{path}"))
+def on_remote_main():
+    """The main branch of every remote: what it has was checked when it was pushed, by the rules of that time."""
+    return git("for-each-ref", "--format=%(objectname)", "refs/remotes/*/main").split()
+
+
+def objects(names):
+    """(type, content) of git objects, in the order of their names: an ID, or `REV:path` (`:path` is the index)."""
+    data, at = git_bytes("cat-file", "--batch", data="".join(f"{n}\n" for n in names).encode("utf-8")), 0
+    for _ in names:
+        end = data.index(b"\n", at)
+        _, kind, size = data[at:end].rsplit(b" ", 2)  # "NAME missing" ends in an error here, and an error is a failure
+        at = end + 1 + int(size) + 1
+        yield kind, data[end + 1:at - 1]
+
+
+def read(path, rev):
+    return (ROOT / path).read_bytes() if rev is None else next(objects([f"{rev}:{path}"]))[1]
+
+
+def tracked(rev):
+    """(path, text) of every tracked file; for the index only of the files that this commit adds or changes."""
+    names = files(rev) if rev != "" else [n for n in git("diff", "--cached", "--name-only", "-z", "--diff-filter=d").split("\0") if n]
+    found = map(lambda n: read(n, None), names) if rev is None else (data for _, data in objects([f"{rev}:{n}" for n in names]))
+    return zip(names, map(decode, found))
 
 
 def load_deny():
@@ -133,24 +188,26 @@ def load_deny():
         try:
             out.append((no, re.compile(p, re.I)))
         except re.error as e:
-            fail("scan", f"deny list {src} line {no}: invalid regex ({e.msg})")  # never print the pattern itself
+            fail("scan", f"deny list {src} line {no}: invalid regex, at character {e.pos}")  # e.msg can quote the pattern
     if not out:
         fail("scan", f"deny list {src} has no patterns")
     return out
 
 
-def scan_text(where, text, deny, secrets=True):
+def scan_text(where, text, deny, personal=True):
     for i, line in enumerate(text.splitlines(), 1):
-        if secrets:
-            ignored = line.rstrip().endswith(IGNORE_MARK)
-            for pat, what in SECRET_PATTERNS:
-                if ignored and "path" in what:
-                    continue
-                if re.search(pat, line):
-                    fail("scan", f"{where}:{i}: {what}")
+        marked = line.rstrip().endswith(IGNORE_MARK)
+        for pat, what in TOKENS + (CREDENTIALS if not marked else []) + (PERSONAL if personal and not marked else []):
+            if re.search(pat, line):
+                fail("scan", f"{where}:{i}: {what}")
         for no, d in deny:
             if d.search(line):
                 fail("scan", f"{where}:{i}: matches deny-list line {no} (employer/project term)")
+
+
+def scan_name(where, name, deny):
+    """The name of a file, a branch or a tag never starts with a slash, so a user path in it hangs on another folder."""
+    scan_text(where, re.sub(r"(^|/)(?=Users/)", " /", name), deny)
 
 
 def identity_ok(ident, label):
@@ -162,39 +219,49 @@ def identity_ok(ident, label):
                          "`git config user.email <id>+<login>@users.noreply.github.com` and check GIT_*_EMAIL / --author")
 
 
-def added_lines(sha):
-    """Lines a commit adds, grouped by file (the history check: a secret added and later removed still counts)."""
-    out, cur = {}, None
-    for l in decode(git_bytes("show", "--format=", "--no-color", "--unified=0", sha)).splitlines():
-        if l.startswith("+++ "):
-            cur = l[6:] if l.startswith("+++ b/") else None
-        elif cur and l.startswith("+"):  # scan_text applies the scan:ignore rule (paths only), as for the tree
-            out.setdefault(cur, []).append(l[1:])
-    return out
+def check_identity():
+    """Who git would write into a commit now."""
+    identity_ok(git("var", "GIT_AUTHOR_IDENT"), "author")
+    identity_ok(git("var", "GIT_COMMITTER_IDENT"), "committer")
 
 
-def check_identity(staged):
-    if staged:
-        identity_ok(git("var", "GIT_AUTHOR_IDENT"), "author")
-        identity_ok(git("var", "GIT_COMMITTER_IDENT"), "committer")
-    else:
-        for line in sorted(set(git("log", "--format=<%ae>%n<%ce>").splitlines())):
-            if line:
-                identity_ok(line, "a commit in history:")
-
-
-def check_scan(staged, deny):
-    for name, text in tracked(staged):
-        scan_text(name, name, deny, secrets=False)  # the path itself
+def check_scan(rev, deny):
+    for name, text in tracked(rev):
+        scan_name(name, name, deny)
         scan_text(name, text, deny)
-    if not staged:
-        for sha in git("rev-list", "HEAD").split():
-            scan_text(f"commit {sha[:7]} message", git("log", "-1", "--format=%B%n%an%n%cn", sha), deny)
-            for path, lines in added_lines(sha).items():
-                # Test fixtures may hold path-shaped strings on purpose; secrets and deny terms are still checked.
-                fixture = path.startswith("checks/test_")
-                text = "\n".join(l for l in lines if not (fixture and re.search(r"(?i)[A-Z]:[\\/]+Users|/Users/|/home/", l)))
-                scan_text(f"commit {sha[:7]} {path} (added lines)", text, deny)
+
+
+def check_history(tips, deny):
+    """All that the commits and annotated tags in `tips` publish: people, messages, file names and every version of a file.
+
+    Whole versions, not diffs: a diff hides what git calls binary, quotes some names and depends on git settings.
+    """
+    if git("rev-parse", "--is-shallow-repository").strip() == "true":
+        raise RuntimeError("this clone is shallow, so its history cannot be checked: git fetch --unshallow")
+    span = [*tips, *HISTORY_START]
+    for person in sorted(set(git("log", "--format=<%ae>%n<%ce>", *tips).splitlines())):
+        identity_ok(person, "a commit in history:")
+    for message in git("log", "-z", "--format=%h%n%B%n%an%n%cn", *span).split("\0"):
+        sha, _, text = message.partition("\n")
+        scan_text(f"commit {sha} message", text, deny)
+    for tip in tips:
+        kind, data = next(objects([tip]))
+        while kind == b"tag":  # an annotated tag; it can point to another one
+            text = decode(data)
+            identity_ok(next((x for x in text.splitlines() if x.startswith("tagger ")), ""), f"tag {tip[:10]}: tagger")
+            scan_text(f"tag {tip[:10]} message", text, deny)
+            kind, data = next(objects([text.split()[1]]))
+    changes = git_bytes("diff-tree", "--stdin", "--root", "-r", "-m", "-z", "--no-commit-id", "--no-renames", "--raw", "--no-abbrev",
+                        "--diff-filter=d", data=git_bytes("rev-list", *span)).split(b"\0")
+    versions = {}  # the ID of a content -> the paths that had it
+    for change, path in zip(changes[::2], changes[1::2]):  # ":100644 100644 OLD NEW M", then the path
+        versions.setdefault(change.split()[3].decode(), []).append(decode(path))
+    for name in sorted({p for paths in versions.values() for p in paths}):
+        scan_name("a file name in history", name, deny)
+    for (oid, paths), (_, data) in zip(versions.items(), objects(versions)):
+        # Old test fixtures hold path-shaped strings on purpose; everything else counts in them too.
+        fixture = all(p.startswith("checks/test_") for p in paths)
+        scan_text(f"history of {paths[0]} (git log --find-object={oid[:10]})", decode(data), deny, personal=not fixture)
 
 
 def frontmatter(text):
@@ -224,15 +291,38 @@ def parse_models(text):
             if not re.fullmatch(r"min=\d+\.\d+\.\d+", flag):
                 raise ValueError(f"checks/models.txt: unknown field {flag!r} for {parts[0]}")
             minimum = max(minimum or (0,), version_tuple(flag))
-        if "legacy" not in parts[1:] and len(parts) == 1:
+        if len(parts) == 1:
             raise ValueError(f"checks/models.txt: {parts[0]} needs min=X.Y.Z, the oldest Claude Code that can run it")
         (legacy if "legacy" in parts[1:] else allowed).add(parts[0])
     return allowed, legacy, minimum
 
 
 def version_tuple(text):
-    m = re.search(r"(\d+)\.(\d+)\.(\d+)", text or "")
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", text)
     return tuple(int(x) for x in m.groups()) if m else None
+
+
+# The forms of a value that are easy to judge: "quoted", 'quoted', a flat [list], a block (| or >), or plain text without
+# ": " that does not start with a character that means something in YAML. A comment may follow.
+YAML_VALUE = re.compile(r"""\s*(?: "(?:[^"\\]|\\.)*" | '(?:[^']|'')*' | \[[^\[\]{}"'\#]*\] | [|>][+-]?
+    | (?![\s?:,\[\]{}\#&*!|>'"%@`-]) (?:(?!:(?:\s|$)).)+ )? \s*(?:(?<=\s)\#.*)?$""", re.X)
+
+
+def yaml_problems(path, text):
+    """Header lines that are not in one of these forms. Claude Code may read them, GitHub shows an error instead of the header."""
+    out, nested, seen = [], False, set()
+    for line in text[3:text.find("\n---", 3)].splitlines()[1:]:
+        key, value = re.match(r"((?:[A-Za-z][\w-]*:(?=\s|$))?)(.*)", line).groups()
+        if not line.strip() or line.lstrip().startswith("#") or nested and line[0] in " -":
+            continue  # what is nested below a key without a value, or in a block, is not judged
+        nested = not value.strip() or value.strip()[0] in "|>"
+        if key in seen:
+            out.append(f"{path}: {key} stands twice in the header")
+        seen |= {key} - {""}
+        if not key or not YAML_VALUE.match(value):
+            out.append(f"{path}: the value of {key} is no valid YAML: put it on one line in double quotes" if key
+                       else f"{path}: a header line is no valid YAML: {line[:40]!r}")
+    return out
 
 
 def agent_problems(path, text, allowed, legacy):
@@ -245,7 +335,7 @@ def agent_problems(path, text, allowed, legacy):
     fm = frontmatter(text)
     if fm is None:
         return [f"{path}: no YAML frontmatter"]
-    out = [f"{path}: missing {key}:" for key in ("name", "description", "model") if not fm.get(key)]
+    out = yaml_problems(path, text) + [f"{path}: missing {key}:" for key in ("name", "description", "model") if not fm.get(key)]
     if fm.get("name") and fm["name"] != stem:
         out.append(f"{path}: name {fm['name']!r} does not match the file name {stem!r}")
     model, effort = fm.get("model", ""), fm.get("effort", "")
@@ -262,56 +352,55 @@ def agent_problems(path, text, allowed, legacy):
     return out
 
 
-def check_agents(staged):
-    models = index_text("checks/models.txt") if staged else (ROOT / "checks" / "models.txt").read_text(encoding="utf-8")
-    allowed, legacy, _ = parse_models(models)
-    for path in [n for n in git("ls-files", "-z", "agents/").split("\0") if n]:
-        text = index_text(path) if staged else (ROOT / path).read_text(encoding="utf-8")
-        for problem in agent_problems(path, text, allowed, legacy):
+def check_agents(rev):
+    allowed, legacy, _ = parse_models(decode(read("checks/models.txt", rev)))
+    for path in files(rev, "agents/"):
+        for problem in agent_problems(path, decode(read(path, rev)), allowed, legacy):
             fail("agents", problem)
 
 
-def check_toc(staged):
+def check_toc(rev):
     with tempfile.TemporaryDirectory() as tmp:
-        for name, text in tracked(staged):
-            if not name.endswith(".md") or "TOC:start" not in text:
+        tool = Path(tmp) / "md-toc.py"
+        tool.write_bytes(read("bin/md-toc.py", rev))
+        for name, text in tracked(rev):
+            if not name.endswith(".md") or not re.search(r"(?m)^<!-- TOC:start", text):
                 continue
             copy = Path(tmp) / Path(name).name
-            copy.write_text(text, encoding="utf-8", newline="")
-            rc, out, err = run([sys.executable, str(ROOT / "bin" / "md-toc.py"), str(copy), "--check"])
-            if rc != 0:
-                fail("toc", f"{name}: {(out + err).strip().splitlines()[-1] if (out + err).strip() else 'stale'}"
-                            f" — run bin/md-toc.py {name}")
+            copy.write_bytes(text.encode("utf-8"))
+            rc, out, err = run([sys.executable, str(tool), str(copy), "--check"])
+            if rc not in (0, 3):  # 3: the marker is only an example in a code block
+                fail("toc", f"{name}: {(out + err).strip()} — run bin/md-toc.py {name}")
 
 
-def check_allowlist():
-    files = set(n for n in git("ls-files", "-z").split("\0") if n)
-    gi = index_text(".gitignore")
-    for line in gi.splitlines():
+def check_allowlist(rev):
+    known = set(files(rev))
+    for line in decode(read(".gitignore", rev)).splitlines():
         line = line.split(" #")[0].strip()
         m = re.match(r"^!/(.+?)/?$", line)
         if not m or any(c in m.group(1) for c in "*?["):
             continue
         p = m.group(1)
-        if p not in files and not any(f.startswith(p + "/") for f in files):
+        if p not in known and not any(f.startswith(p + "/") for f in known):
             fail("allowlist", f".gitignore allows /{p}, but nothing there is tracked")
 
 
-def check_guard(staged):
-    if "hooks/secret-file-guard.py" not in git("ls-files", "hooks/"):
+def check_guard(rev):
+    if "hooks/secret-file-guard.py" not in files(rev, "hooks/"):
         fail("guard", "hooks/secret-file-guard.py is not tracked")
         return
     with tempfile.TemporaryDirectory() as tmp:
-        guard = Path(tmp) / "secret-file-guard.py"
-        test = Path(tmp) / "test_secret_guard.py"
-        guard.write_bytes(git_bytes("show", ":hooks/secret-file-guard.py") if staged
-                          else (ROOT / "hooks" / "secret-file-guard.py").read_bytes())
-        test.write_bytes(git_bytes("show", ":checks/test_secret_guard.py") if staged
-                         else (ROOT / "checks" / "test_secret_guard.py").read_bytes())
-        r = subprocess.run([sys.executable, str(test)], capture_output=True,
-                           env={**os.environ, "GUARD_PATH": str(guard)})
+        for name in ("hooks/secret-file-guard.py", "checks/test_secret_guard.py"):
+            (Path(tmp) / Path(name).name).write_bytes(read(name, rev))
+        r = subprocess.run([sys.executable, str(Path(tmp) / "test_secret_guard.py")], capture_output=True,
+                           env={**os.environ, "GUARD_PATH": str(Path(tmp) / "secret-file-guard.py")})
         if r.returncode != 0:
             fail("guard", (r.stdout + r.stderr).decode("utf-8", "replace").strip())
+
+
+# python3 "$HOME/.claude/hooks/secret-file-guard.py", py -3 ..., "C:/some where/python.exe" ...; `&` is PowerShell's way to run a quoted path
+GUARD_COMMAND = re.compile(r"""(?:&\ |exec\ )? (?:"(?:[^"]*/)?PYTHON" | (?:[^\s"'|;&\#]*/)?PYTHON) (?:\ -3)?\ +
+    (?:"[^"]*/hooks/secret-file-guard\.py" | [^\s"'|;&]*/hooks/secret-file-guard\.py)""".replace("PYTHON", r"py(?:thon[\d.]*)?(?:\.exe)?"), re.X)
 
 
 def wiring_problems(where, settings):
@@ -325,6 +414,11 @@ def wiring_problems(where, settings):
     out = []
     if settings.get("disableAllHooks"):
         out.append(f"{where}: disableAllHooks is set, so no hook runs, the guard included")
+    if not GUARD_COMMAND.fullmatch(hook["command"].replace("\\", "/").strip()):
+        out.append(f"{where}: the guard command must be Python with hooks/secret-file-guard.py and nothing else: what stands "
+                   "before or after it (such as `|| true`) can hide a failure")
+    if hook.get("if"):
+        out.append(f'{where}: guard hook has an "if" rule, so it runs only for the calls that match it')
     if hook.get("async") or hook.get("asyncRewake"):
         out.append(f"{where}: guard hook runs in the background (async), so it cannot block a call")
     missing = {"Bash", "Read", "Grep", "PowerShell"} - set(matcher.split("|"))
@@ -337,22 +431,49 @@ def wiring_problems(where, settings):
     return out
 
 
+def hook_shell(hook):
+    """What Claude Code runs a hook command with: sh, on Windows Git Bash, or PowerShell where that is missing or asked for."""
+    if os.name == "posix":
+        return ["/bin/sh", "-c"]
+    bash = [Path(folder) / "bin" / "bash.exe" for folder in Path(shutil.which("git") or "").parents]  # Git\cmd or Git\mingw64\bin
+    bash = [b for b in (Path(os.environ.get("CLAUDE_CODE_GIT_BASH_PATH", "")), *bash) if b.is_file()]
+    return [str(bash[0]), "-c"] if bash and hook.get("shell") != "powershell" else ["powershell", "-NoProfile", "-Command"]
+
+
+def guard_answer_problem(where, settings):
+    """Run the wired command once with a call it must deny: settings that look right can still point to nothing."""
+    hook = next(h for m in settings["hooks"]["PreToolUse"] for h in m.get("hooks", []) if "secret-file-guard.py" in h.get("command", ""))
+    call = json.dumps({"tool_name": "Read", "tool_input": {"file_path": "credentials.json"}}).encode()
+    try:
+        rc, out, _ = run([*hook_shell(hook), hook["command"]], call, hook["timeout"])
+        if json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny":
+            return []
+        why = f"exit code {rc}"
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as e:
+        why = type(e).__name__
+    return [f"{where}: the guard hook did not deny a call that reads credentials.json ({why}): run its command by hand to see why"]
+
+
 def load_json(raw):
     return json.loads(decode(raw).lstrip("\ufeff"))
 
 
-def check_guard_wiring(staged):
-    raw = git_bytes("show", ":settings.portable.json") if staged else (ROOT / "settings.portable.json").read_bytes()
-    for problem in wiring_problems("settings.portable.json", load_json(raw)):
+def check_guard_wiring(rev):
+    for problem in wiring_problems("settings.portable.json", load_json(read("settings.portable.json", rev))):
         fail("wiring", problem)
 
 
-def check_selftest(staged):
+def check_selftest(rev):
+    paths = ("checks/run.py", "checks/test_run.py", "bin/md-toc.py", ".githooks/")
+    if rev == "" and not git("diff", "--cached", "--name-only", "--", *paths):
+        return
+    if rev and any(git("ls-tree", "-r", r, *paths) == git("ls-tree", "-r", rev, *paths) for r in on_remote_main()):
+        return
     with tempfile.TemporaryDirectory() as tmp:
-        for n in ("run.py", "test_run.py"):
-            (Path(tmp) / n).write_bytes(git_bytes("show", f":checks/{n}") if staged
-                                        else (ROOT / "checks" / n).read_bytes())
-        r = subprocess.run([sys.executable, str(Path(tmp) / "test_run.py")], capture_output=True)
+        for name in files(rev, *paths):
+            (Path(tmp) / name).parent.mkdir(exist_ok=True)
+            (Path(tmp) / name).write_bytes(read(name, rev))
+        r = subprocess.run([sys.executable, str(Path(tmp) / "checks" / "test_run.py")], capture_output=True)
         if r.returncode != 0:
             fail("selftest", (r.stdout + r.stderr).decode("utf-8", "replace").strip())
 
@@ -428,7 +549,7 @@ def check_local_settings():
     if os.environ.get("CLAUDE_CODE_EFFORT_LEVEL"):
         fail("settings", "CLAUDE_CODE_EFFORT_LEVEL is set in the environment: it overrides the effort of every session "
                          "and agent file; unset it in the shell profile (Windows: user environment variables)")
-    for problem in wiring_problems("settings.json", local):
+    for problem in wiring_problems("settings.json", local) or guard_answer_problem("settings.json", local):
         fail("wiring", problem)
 
 
@@ -437,7 +558,9 @@ def check_local_version():
     if not minimum:
         fail("version", "checks/models.txt has no min= field, so nothing can be compared")
         return
-    cli = shutil.which("claude")
+    cli, newest = shutil.which("claude"), newest_desktop_version(ROOT / "projects")
+    if not cli and not newest:
+        fail("version", "neither a `claude` on PATH nor a session of the desktop app was found, so no version could be checked")
     if cli:
         try:
             rc, out, _ = run([cli, "--version"], b"", LOCAL_TIMEOUT)
@@ -448,12 +571,14 @@ def check_local_version():
             fail("version", problem)
     else:
         print("note: no `claude` on PATH, so only the desktop app was checked")
-    newest = newest_desktop_version(ROOT / "projects")
-    seen = f" (newest desktop session: {newest[0][:16]}Z)" if newest else ""
-    problem = version_problem("desktop app", newest[1] if newest else "", minimum,
-                              "update the desktop app, open a session there and rerun" + seen)
-    if problem:
-        fail("version", problem)
+    if newest:
+        problem = version_problem("desktop app", newest[1], minimum, "update the desktop app, open a session there and rerun "
+                                  f"(newest desktop session: {newest[0][:16]}Z)")
+        if problem:
+            fail("version", problem)
+    else:
+        print("note: no session of the desktop app found, so only the terminal `claude` was checked; "
+              "if you use the app, open a session there and rerun")
 
 
 def check_local_testguard():
@@ -464,40 +589,78 @@ def check_local_testguard():
             fail("testguard", (out + err).strip()[-2000:])
 
 
+def is_config_folder():
+    folder = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    return folder.is_dir() and ROOT.samefile(folder)
+
+
+def attempt(check, *args):
+    """A check that crashes must fail, never pass."""
+    try:
+        check(*args)
+    except Exception as e:
+        fail("internal", f"{type(e).__name__}: {e}")
+
+
+def run_tree(rev, deny):
+    """Every check that judges one state of the files."""
+    start = len(FAILS)
+    attempt(check_scan, rev, deny)
+    for check in (check_agents, check_toc, check_allowlist, check_guard, check_guard_wiring, check_selftest):
+        attempt(check, rev)
+    if rev:
+        FAILS[start:] = [f"{text} (in commit {rev[:10]})" for text in FAILS[start:]]
+
+
+def run_staged(_):
+    attempt(check_identity)
+    run_tree("", load_deny())
+
+
+def run_all(args):
+    """pre-push gives COMMIT:REF for everything it is about to push."""
+    deny = load_deny()
+    if args:
+        tips, names = [a.partition(":")[0] for a in args], [a.partition(":")[2] for a in args]
+        states = sorted({commit for tip in tips for commit in git("rev-list", "-1", tip, "--not", *on_remote_main()).split()})
+    else:
+        tips, states = ["HEAD", *git("for-each-ref", "--format=%(objectname)", "refs/tags").split()], [None]
+        names = [re.sub(r"^refs/(tags|remotes/[^/]+)/", "", n) for n in git("for-each-ref", "--format=%(refname)", "refs/tags", "refs/remotes").split()]
+    for name in names:
+        scan_name("the name of a pushed branch or tag", name, deny)
+    attempt(check_history, tips, deny)
+    for rev in states:
+        run_tree(rev, deny)
+
+
+def run_msg(args):
+    text = Path(args[0]).read_bytes().decode("utf-8", "replace") if args else fail("internal", "--msg needs the commit message file") or ""
+    if os.environ.get("GIT_EDITOR") != ":":  # after an editor git removes its own comments and the diff that `commit -v` adds
+        text = re.split(r"(?m)^\S+ -+ >8 -+\r?$", text)[0]
+        mark = (run(["git", "-C", str(ROOT), "config", "--get-regexp", r"^core\.comment(char|string)$"])[1].split() or ["#"])[-1]
+        if mark != "auto":  # git then picks a character, and which one is not recorded
+            text = re.sub(rf"(?m)^{re.escape(mark)}.*$", "", text)
+    scan_text("commit message", text, load_deny())
+    check_identity()
+
+
+def run_local(_):
+    if not is_config_folder():
+        print("note: this clone is not the Claude Code folder of this machine, so there are no settings to compare")
+        return
+    for check in (check_local_settings, check_local_version, check_local_testguard):
+        attempt(check)
+
+
 def main():
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
-    args = sys.argv[1:]
-    mode = args[0] if args else ""
-    if mode not in ("--staged", "--all", "--msg", "--local"):
+    mode, args = (sys.argv[1:2] or [""])[0], sys.argv[2:]
+    modes = {"--staged": run_staged, "--all": run_all, "--msg": run_msg, "--local": run_local}
+    if mode not in modes:
         print(__doc__)
         return 2
-    try:
-        if mode == "--msg":
-            if len(args) < 2:
-                fail("internal", "--msg needs the commit message file")
-            else:
-                text = Path(args[1]).read_bytes().decode("utf-8", "replace")
-                text = re.split(r"(?m)^# -+ >8 -+\r?$", text)[0]  # `git commit -v`: the diff below is not the message
-                scan_text("commit message", text, load_deny())
-                check_identity(True)
-        else:
-            staged = mode == "--staged"
-            if mode == "--local":
-                steps = (check_local_settings, check_local_version, check_local_testguard)
-            else:
-                deny = load_deny()
-                steps = (lambda: check_identity(staged), lambda: check_scan(staged, deny),
-                         lambda: check_agents(staged), lambda: check_toc(staged), check_allowlist,
-                         lambda: check_guard(staged), lambda: check_guard_wiring(staged),
-                         lambda: check_selftest(staged))
-            for step in steps:
-                try:
-                    step()
-                except Exception as e:  # a check that crashes must fail, never pass
-                    fail("internal", f"{type(e).__name__}: {e}")
-    except Exception as e:
-        fail("internal", f"{type(e).__name__}: {e}")
+    attempt(modes[mode], args)
     if FAILS:
         print("dot-claude checks FAILED:", *FAILS, sep="\n  ", file=sys.stderr)
         return 1

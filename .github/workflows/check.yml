@@ -1,7 +1,7 @@
 name: check
 
-# Same checks as the local pre-commit hook, run on every push and pull request.
-# This is the backstop for a clone whose hook was never enabled and for commits made with --no-verify.
+# The checks of the pre-push hook, run on every push and pull request: the backstop for a clone whose hooks were never
+# enabled and for --no-verify. Three systems, because the hooks and the guard behave differently on each.
 # A real deny list comes from the repository secret DENY_PATTERNS, never from the repo itself. The fallback is a
 # placeholder that does not match itself, so that the checks also run in forks and pull requests, which do not get secrets.
 
@@ -15,13 +15,25 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: checks/run.py --all
+        shell: bash
         env:
           DENY_PATTERNS: ${{ secrets.DENY_PATTERNS || 'example-employer-[t]erm' }}
-        run: python3 checks/run.py --all
+        run: |
+          if [ "$DENY_PATTERNS" = 'example-employer-[t]erm' ]; then
+            echo "::notice title=No deny list::The secret DENY_PATTERNS is not set, so this run did not look for employer or project terms."
+          fi
+          if [ "$RUNNER_OS" = macOS ]; then
+            /usr/bin/python3 checks/run.py --all  # the Python that comes with macOS: 3.9, the oldest that must work
+          fi
+          sh .githooks/run.sh --all

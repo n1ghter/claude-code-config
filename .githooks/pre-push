@@ -1,0 +1,9 @@
+#!/bin/sh
+# The last check before anything leaves this machine: the files, the history and the name of every pushed branch or tag.
+# git runs no pre-commit hook for a merge, a cherry-pick or the commits that a rebase replays, and GitHub Actions
+# starts only after the push.
+# A line is LOCAL COMMIT REF OLD, and LOCAL can hold spaces (git push origin 'HEAD^{/two words}:x'), so it is read from its end.
+# A deleted branch comes as zeros. The sh of macOS needs both brackets of a case pattern inside $(...).
+pushed=$(set -f; while read -r line; do set -- $line; shift $(($# - 3)); case $1 in (*[!0]*) echo "$1:$2" ;; esac; done)
+[ -n "$pushed" ] || exit 0  # nothing new, or only deleted branches
+exec sh "$(dirname "$0")/run.sh" --all $pushed
