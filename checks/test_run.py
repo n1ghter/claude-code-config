@@ -24,8 +24,9 @@ for key in [k for k in os.environ if k.startswith("GIT_") or k in ("DENY_PATTERN
 
 
 def expect(name, problems, needle):
-    """needle None = no problem expected; otherwise exactly one problem that contains it."""
-    ok = not problems if needle is None else len(problems) == 1 and needle in problems[0]
+    """needle None = no problem expected; otherwise exactly one problem that contains it, or one for each text of a list."""
+    needles = needle if isinstance(needle, list) else [] if needle is None else [needle]
+    ok = len(problems) == len(needles) and all(n in p for n, p in zip(needles, problems))
     if not ok:
         BAD.append(f"{name}: expected {needle!r}, got {problems}")
 
@@ -116,7 +117,7 @@ for what, text in (
     *(("macOS user path", f"{before}/Us" + "ers/me/x") for before in ("", "cd ", "rsync host:", "cc -I", "file://", "'", "a=")),
     *(("Linux user path", f"{before}/ho" + "me/me/x") for before in ("", "cd ", "docker run -v", "file://", "$ROOT:")),
     ("Windows user path", "C:" + "\\Users\\me"), ("Windows user path", "c:/Us" + "ers/me"), ("encoded user path", "-Us" + "ers-me-x"),
-    ("e-mail address", "me@my" + "-firm.com"),
+    ("e-mail address", "me@my" + "-firm.com"), ("e-mail address", "my-support" + "@github.com"), ("e-mail address", "support" + "@github.community"),
 ):
     personal = "path" in what or "e-mail" in what
     guessed = "credential" in what or "file" in what or "header" in what or "URL" in what
@@ -126,7 +127,7 @@ for what, text in (
 expect("scan, harmless", failures(run.scan_text, "f", """
 token = read_token_from_file(path)   TOKEN=$OTHER_TOKEN_2   PASSWORD=<your password 1>   password: "${DB_PASSWORD_1}"
 /Users/Shared/x   ~/.claude   $HOME/x   %USERPROFILE%   git@github.com:me/x.git   uses: actions/checkout@v4.1.2   me@example.com
-1+me@users.noreply.github.com   noreply@anthropic.com   https://example.com:8080/a@b   Bearer $TOKEN   "secret-file-guard.py"
+1+me@users.noreply.github.com   noreply@anthropic.com   Signed-off-by: dependabot[bot] <support@github.com>   https://example.com:8080/a@b   Bearer $TOKEN   "secret-file-guard.py"
 token_model = "claude-opus-5-6"   {"max_tokens_model": "claude-haiku-5-5"}   a basic claude-haiku-5-5-medium-effort rung
 https://docs.example.com/home/settings   GET /api/Users/list   ![logo](logo@2x.png)   a basic opus-5-6/medium-effort-run
 PWD=/app/v2/data1
@@ -217,12 +218,18 @@ with tempfile.TemporaryDirectory() as tmp:
 
 # ---- settings and wiring ----
 
+def entry_of(script, matcher=None, **more):
+    entry = {"hooks": [{"type": "command", "command": f'python3 "$HOME/.claude/hooks/{script}"', **more}]}
+    return {"matcher": matcher, **entry} if matcher else entry
+
+
 PORTABLE = {
     "env": {"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1", "CLAUDE_CODE_SUBAGENT_MODEL": "new-1"},
     "model": "opus", "switchModelsOnFlag": False, "cleanupPeriodDays": 365,
     "modelSettings": {"new-1": {"effortLevel": "high"}},
-    "hooks": {"PreToolUse": [{"matcher": "Bash|Read|Grep|PowerShell", "hooks": [
-        {"type": "command", "command": 'python3 "$HOME/.claude/hooks/secret-file-guard.py"', "timeout": 10, "onFailure": "block"}]}]},
+    "hooks": {"PreToolUse": [entry_of("secret-file-guard.py", "Bash|Read|Grep|PowerShell", timeout=10, onFailure="block"), entry_of("secret-mask.py", "Write", timeout=10)],
+              "PostToolUse": [entry_of("secret-mask.py", timeout=10)], "PostToolUseFailure": [entry_of("secret-mask.py", timeout=10)],
+              "SessionStart": [entry_of("pull-reminder.py", "startup|resume", **{"async": True})]},
 }
 
 
@@ -232,8 +239,8 @@ def changed(edit):
     return s
 
 
-def hook(s):
-    return s["hooks"]["PreToolUse"][0]["hooks"][0]
+def hook(s, event="PreToolUse", n=0):
+    return s["hooks"][event][n]["hooks"][0]
 
 
 for name, edit, needle in (
@@ -270,8 +277,23 @@ for name, edit, needle in (
     ("no timeout", lambda s: hook(s).pop("timeout"), "timeout"),
     ("no Grep", lambda s: s["hooks"]["PreToolUse"][0].update(matcher="Bash|Read|PowerShell"), "lacks Grep"),
     ("matches every tool", lambda s: s["hooks"]["PreToolUse"][0].update(matcher="*"), None),
-    ("not wired", lambda s: s.pop("hooks"), "found 0"),
+    ("no matcher", lambda s: s["hooks"]["PreToolUse"][0].pop("matcher"), None),
+    ("not wired", lambda s: s["hooks"]["PreToolUse"].pop(0), "secret-file-guard.py once in PreToolUse, found 0"),
     ("wired twice", lambda s: s["hooks"]["PreToolUse"].append(s["hooks"]["PreToolUse"][0]), "found 2"),
+    ("the mask without Write", lambda s: s["hooks"]["PreToolUse"].pop(), "secret-mask.py once in PreToolUse, found 0"),
+    ("the mask for another tool", lambda s: s["hooks"]["PreToolUse"][1].update(matcher="Edit"), "lacks Write"),
+    ("the mask not after a call", lambda s: s["hooks"].pop("PostToolUse"), "secret-mask.py once in PostToolUse, found 0"),
+    ("the mask not after a failed call", lambda s: s["hooks"].pop("PostToolUseFailure"), "once in PostToolUseFailure, found 0"),
+    ("the mask only for Bash", lambda s: s["hooks"]["PostToolUse"][0].update(matcher="Bash"), "secret-mask.py in PostToolUse: the matcher lacks *"),
+    ("the mask in the background", lambda s: hook(s, "PostToolUse").update({"async": True}), "async"),
+    ("the mask stops the work when it crashes", lambda s: hook(s, "PostToolUse").update(onFailure="block"), 'must not have "onFailure"'),
+    ("the mask stops every Write when it crashes", lambda s: hook(s, n=1).update(onFailure="block"), 'must not have "onFailure"'),
+    ("the mask with a short timeout", lambda s: hook(s, "PostToolUse").update(timeout=3), "timeout"),
+    ("another script in place of the mask", lambda s: hook(s, "PostToolUse").update(command='python3 "x/hooks/secret-mask.py" x'), "must be Python with"),
+    ("no reminder", lambda s: s["hooks"].pop("SessionStart"), "pull-reminder.py once in SessionStart, found 0"),
+    ("the reminder makes the start wait", lambda s: hook(s, "SessionStart").pop("async"), "slow network"),
+    ("the reminder not at a new session", lambda s: s["hooks"]["SessionStart"][0].update(matcher="resume"), "lacks startup"),
+    ("the reminder at every start", lambda s: s["hooks"]["SessionStart"][0].pop("matcher"), None),
     ("hooks switched off", lambda s: s.update(disableAllHooks=True), "disableAllHooks"),
     ("in the background", lambda s: hook(s).update({"async": True}), "async"),
     ("in the background, waking up", lambda s: hook(s).update(asyncRewake=True), "async"),
@@ -330,18 +352,20 @@ with tempfile.TemporaryDirectory() as tmp:
         git("config", *setting.split())
     good = f"# T\n\n{TOC}- A\n<!-- TOC:end -->\n\n## A\n"
     commit("one", {
-        ".gitignore": "/*\n!/a.md\n!/docs/\n!/*.x\n!/hooks/  # c\n", "a.md": "a\n", "docs/b.md": good, "hooks/secret-file-guard.py": "good",
+        ".gitignore": "/*\n!/a.md\n!/docs/\n!/*.x\n!/hooks/  # c\n", "a.md": "a\n", "docs/b.md": good, **dict.fromkeys(run.HOOK_TESTS, "good"),
         "checks/models.txt": "new-1 min=2.1.9\nold-1 legacy\n", "agents/A.md": agent(), "checks/run.py": "", "settings.portable.json": PORTABLE,
         "bin/md-toc.py": MD_TOC.read_bytes(), "docs/no-list.md": "a `<!-- TOC:start` here\n\n```\n<!-- TOC:start levels=2 -->\n```\n", "docs/other.x": f"{TOC}no end", ".githooks/x": "",
         "checks/test_run.py": "import run\nfrom pathlib import Path\nfor name in ('bin/md-toc.py', '.githooks/x'):\n"
                               "    assert 'BROKEN' not in (Path(__file__).parent.parent / name).read_text(encoding='utf-8')\n",
-        "checks/test_secret_guard.py": "import os\nraise SystemExit('good' not in open(os.environ['GUARD_PATH']).read() and 'the guard fails')\n",
+        **{test: "import os\nfrom pathlib import Path\nassert not {'GUARD_PATH', 'MASK_PATH', 'REMINDER_PATH'} & {*os.environ}\n"
+                 f"raise SystemExit('good' not in (Path(__file__).parent.parent / {name!r}).read_text() and {name + ' fails'!r})\n" for name, test in run.HOOK_TESTS.items()},
     })
     start = git("rev-parse", "HEAD")
     CHECKS = {
         "scan": lambda rev: run.check_scan(rev, deny), "agents": run.check_agents, "toc": run.check_toc, "allowlist": run.check_allowlist,
-        "guard": run.check_guard, "wiring": run.check_guard_wiring, "selftest": run.check_selftest,
+        "hooks": run.check_hooks, "wiring": run.check_wiring, "selftest": run.check_selftest,
     }
+    os.environ.update(GUARD_PATH="x", MASK_PATH="x", REMINDER_PATH="x")
     # A state of the files is None (the disk), "" (the index) or a commit. A check must judge the one it was asked for.
     for name, check in CHECKS.items():
         for rev in (None, "", start):
@@ -356,9 +380,10 @@ with tempfile.TemporaryDirectory() as tmp:
         ("agents", "checks/models.txt", "new-2 min=2.1.9\n", "'new-1' is not in checks/models.txt"),
         ("toc", "docs/b.md", good + "## B\n", "docs/b.md: "),
         ("allowlist", ".gitignore", "/*\n!/a.md\n!/gone.md\n", "allows /gone.md"),
-        ("guard", "hooks/secret-file-guard.py", "bad", "the guard fails"),
-        ("guard", "checks/test_secret_guard.py", "raise SystemExit('a case failed')", "a case failed"),
-        ("wiring", "settings.portable.json", "{}", "found 0"),
+        *(("hooks", name, "bad", f"{name} fails") for name in run.HOOK_TESTS),
+        *(("hooks", test, "raise SystemExit('a case failed')", "a case failed") for test in run.HOOK_TESTS.values()),
+        ("hooks", "hooks/new.py", "good", "hooks/new.py has no test"),
+        ("wiring", "settings.portable.json", "{}", ["secret-file-guard.py once", "secret-mask.py once", "secret-mask.py once", "secret-mask.py once", "pull-reminder.py once"]),
         ("selftest", "checks/test_run.py", "raise SystemExit('a case failed')", "a case failed"),
         ("selftest", "checks/run.py", "raise SystemExit('it does not start')", "it does not start"),
         ("selftest", "bin/md-toc.py", "BROKEN", "AssertionError"),
@@ -367,7 +392,7 @@ with tempfile.TemporaryDirectory() as tmp:
         target = run.ROOT / path
         before = target.read_bytes() if target.exists() else None
         put(path, content)
-        git("add", "-A")
+        git("add", "-Af")
         put(path, before) if before is not None else target.unlink()
         expect(f"{name}: a bad {path} in the index", failures(CHECKS[name], ""), needle)
         if before is not None:
@@ -386,17 +411,19 @@ with tempfile.TemporaryDirectory() as tmp:
     git("reset", "-q", "--hard", start)
     expect("toc: the tool of the same commit", failures(run.check_toc, bad)[:1], "docs/b.md: no tool")
     # A commit is judged by what it changes, not by what was there before.
-    commit("m", {"b.md": TOKEN, "checks/test_run.py": "raise SystemExit('a case failed')"})
+    commit("m", {"b.md": TOKEN, "checks/test_run.py": "raise SystemExit('a case failed')", "checks/test_secret_mask.py": "raise SystemExit('a case failed')"})
     put("a.md", "b\n")
     git("add", "-A")
-    for name in ("scan", "selftest"):
+    for name in ("scan", "selftest", "hooks"):
         expect(f"{name}: another file in the index", failures(CHECKS[name], ""), None)
     git("reset", "-q", "--hard", start)
-    git("rm", "-q", "--cached", "hooks/secret-file-guard.py")
     git("rm", "-q", "a.md")
-    expect("guard: not tracked", failures(CHECKS["guard"], ""), "is not tracked")
     expect("scan: a commit that deletes files", failures(CHECKS["scan"], ""), None)
     git("reset", "-q", "--hard")
+    for name in (*run.HOOK_TESTS, *run.HOOK_TESTS.values()):
+        git("rm", "-q", "--cached", name)
+        expect(f"hooks: {name} not tracked", failures(CHECKS["hooks"], ""), f"{name} is not tracked")
+        git("reset", "-q", "--hard")
     os.environ.update(GIT_AUTHOR_NAME="Me", GIT_COMMITTER_NAME="Me", GIT_AUTHOR_EMAIL=ME, GIT_COMMITTER_EMAIL=ME)
     expect("identity", failures(run.check_identity), None)
     for role in ("AUTHOR", "COMMITTER"):
@@ -671,9 +698,19 @@ with tempfile.TemporaryDirectory() as tmp:
     shell, path_before = run.hook_shell({}), os.environ["PATH"]
     run.hook_shell = lambda _: shell
     os.environ.update(PATH=str(root / "bin"), CLAUDE_CONFIG_DIR=str(root))
-    hook(PORTABLE)["command"] = f'"{Path(sys.executable).as_posix()}" "{(root / "hooks" / "secret-file-guard.py").as_posix()}"'
+    for entries in PORTABLE["hooks"].values():
+        for one in entries:
+            one["hooks"][0]["command"] = one["hooks"][0]["command"].replace("python3", f'"{Path(sys.executable).as_posix()}"').replace("$HOME/.claude", root.as_posix())
+    hook(PORTABLE, "SessionStart")["timeout"] = 30
     DENIES = ("import json, sys\nassert json.load(sys.stdin)['tool_input']['file_path'] == 'credentials.json'\n"
               "print(json.dumps({'hookSpecificOutput': {'permissionDecision': 'deny'}}))\n")
+    HIDES = ("import json, os, sys\ncall, secret = json.load(sys.stdin), os.environ['CHECK_TOKEN']\nevent, given = call['hook_event_name'], call['tool_input']\n"
+             "if event == 'PreToolUse':\n    assert open(given['file_path']).read() == secret and given['content'] == '[hidden: CHECK_TOKEN]'\n    said = {'permissionDecision': 'deny'}\n"
+             "elif event == 'PostToolUse':\n    assert call['tool_response'] == {'stdout': secret}\n    said = {'updatedToolOutput': {'stdout': '[hidden: CHECK_TOKEN]'}}\n"
+             "else:\n    assert event == 'PostToolUseFailure' and call['error'] == secret\n    said = {'additionalContext': 'CHECK_TOKEN is in it'}\n"
+             "print(json.dumps({'hookSpecificOutput': said}))\n")
+    MASK = ["did not stop a Write", "did not hide a secret in an output", "did not report a secret"]
+    NEWS = "import json\nprint(json.dumps({'hookSpecificOutput': {'additionalContext': 'behind'}}))\n"
 
     def fake_claude(version, script=None):
         put("bin/claude", f"#!/bin/sh\n{script or f'echo {version}'}\n")
@@ -692,6 +729,8 @@ with tempfile.TemporaryDirectory() as tmp:
         put("settings.portable.json", PORTABLE)
         put("settings.json", PORTABLE)
         put("hooks/secret-file-guard.py", DENIES)
+        put("hooks/secret-mask.py", HIDES)
+        put("hooks/pull-reminder.py", "")
         put("hooks/test_local_test_guard.py", "")
         desktop("2.1.9")
         fake_claude("2.1.9")
@@ -702,10 +741,20 @@ with tempfile.TemporaryDirectory() as tmp:
         ("other effort", lambda: put("settings.json", changed(lambda s: s.update(modelSettings={}))), "[settings]", ""),
         ("no settings.json", lambda: (root / "settings.json").unlink(), "settings.json is missing", ""),
         ("broken settings.json", lambda: put("settings.json", "{"), "settings.json is not valid JSON", ""),
-        ("guard not wired", lambda: put("settings.json", changed(lambda s: s.pop("hooks"))), "[wiring]", ""),
+        ("guard not wired", lambda: put("settings.json", changed(lambda s: s["hooks"]["PreToolUse"].pop(0))), "[wiring]", ""),
         ("guard file missing", lambda: (root / "hooks" / "secret-file-guard.py").unlink(), "did not deny", ""),
         ("guard lets it pass", lambda: put("hooks/secret-file-guard.py", ""), "did not deny", ""),
         ("guard allows", lambda: put("hooks/secret-file-guard.py", DENIES.replace("deny", "allow")), "did not deny", ""),
+        ("mask file missing", lambda: (root / "hooks" / "secret-mask.py").unlink(), MASK, ""),
+        ("mask lets it pass", lambda: put("hooks/secret-mask.py", ""), MASK, ""),
+        ("mask changes nothing", lambda: put("hooks/secret-mask.py", HIDES.replace("{'stdout': '[hidden: CHECK_TOKEN]'}", "call['tool_response']")), MASK[1], ""),
+        ("mask stops no Write", lambda: put("hooks/secret-mask.py", HIDES.replace("'deny'", "'allow'")), MASK[0], ""),
+        ("mask silent about a failed call", lambda: put("hooks/secret-mask.py", HIDES.replace("CHECK_TOKEN is in it", "")), MASK[2], ""),
+        ("mask fails in the end", lambda: put("hooks/secret-mask.py", HIDES + "sys.exit(1)\n"), [f"{x} (exit code 1)" for x in ("in place of a secret", "in an output", "of a failed call")], ""),
+        ("reminder file missing", lambda: (root / "hooks" / "pull-reminder.py").unlink(), "did not run", ""),
+        ("reminder with news", lambda: put("hooks/pull-reminder.py", NEWS), None, ""),
+        ("reminder that failed", lambda: put("hooks/pull-reminder.py", NEWS.replace("behind", "hooks/pull-reminder.py failed (x)")), "did not run", ""),
+        ("reminder with another answer", lambda: put("hooks/pull-reminder.py", "print({})"), "did not run", ""),
         ("no min=", lambda: put("checks/models.txt", "old-1 legacy\n"), "no min= field", ""),
         ("old terminal", lambda: fake_claude("2.1.8"), "terminal claude is 2.1.8", ""),
         ("old desktop app", lambda: desktop("2.1.8"), "desktop app is 2.1.8", ""),
@@ -719,7 +768,7 @@ with tempfile.TemporaryDirectory() as tmp:
         edit()
         expect_run(f"local, {name}", "--local", needle, note)
     put("hooks/secret-file-guard.py", "import time\ntime.sleep(3)\n")
-    expect("local, guard hangs", run.guard_answer_problem("s", changed(lambda s: hook(s).update(timeout=0.3))), "TimeoutExpired")
+    expect("local, guard hangs", run.trial_problems("s", changed(lambda s: hook(s).update(timeout=0.3))), "TimeoutExpired")
     healthy()
     os.environ["CLAUDE_CODE_EFFORT_LEVEL"] = "low"
     expect_run("local, effort in the environment", "--local", "set in the environment")

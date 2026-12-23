@@ -23,17 +23,18 @@ Checks:
              in simple forms of YAML that every parser reads (see YAML_VALUE)
   toc        markdown files with a TOC marker are up to date (bin/md-toc.py --check)
   allowlist  every literal path the .gitignore allow-list names is tracked
-  guard      hooks/secret-file-guard.py passes checks/test_secret_guard.py
-  wiring     settings.portable.json runs the guard fail-closed on every tool it covers
+  hooks      every file in hooks/ passes its tests in checks/ (HOOK_TESTS)
+  wiring     settings.portable.json runs these hooks at the right events, on every tool they cover, the guard fail-closed
   selftest   checks/test_run.py: every check above and every --local check fails when it should, the git hooks call
-             them, and bin/md-toc.py (it takes seconds, so a commit or a push runs it only when it changes one of these)
+             them, and bin/md-toc.py
+             (hooks and selftest take seconds, so a commit or a push runs them only when it changes one of their files)
 
 --local checks (pull does not merge settings.portable.json, and an old Claude Code cannot run a new model):
   settings   this machine's settings.json has the same plain top-level values, spawn depth, subagent model and effort
              level for that model as settings.portable.json (only those keys are read and printed), and
              CLAUDE_CODE_EFFORT_LEVEL, which overrides every agent's effort, is not set
-  wiring     the same guard wiring as above, in settings.json (the command itself may differ), and that command
-             really denies a call that reads a credentials file
+  wiring     the same wiring as above, in settings.json (the commands themselves may differ), and these commands work:
+             the guard denies a call that reads a credentials file, the mask hides a value, the reminder runs
   version    the terminal `claude` and the newest desktop session are at least the highest min= in models.txt
   testguard  hooks/test_local_test_guard.py passes, on a machine that has it
 
@@ -89,17 +90,20 @@ CREDENTIALS = [
     (r"://[^\s/:@'\"`$<>{}]*:[^\s/:@'\"`$<>{}]+@", "password in a URL"),
 ]
 START = r"(?:(?<![\w.])|(?<=\s-\w))"  # of an absolute path: not inside a URL, but also right after a flag such as -I
-PERSONAL = [
+PERSONAL = [  # support@github.com signs the commits of Dependabot
     (START + r"(?<!\b[A-Za-z]:)/Users/(?!Shared\b)[A-Za-z][\w.-]*", "absolute macOS user path"),
     (r"(?i)\b[A-Z]:[\\/]+Users[\\/]+\w", "absolute Windows user path"),
     (START + r"/home/[a-z][\w.-]*", "absolute Linux user path"),
     (r"-Users-[A-Za-z][\w.]*-[A-Za-z]", "encoded user path (Claude project folder name)"),
-    (r"(?i)\b(?!git@|noreply@)[\w.+-]+@(?!\dx\.|(?:[\w-]+\.)*(?:example\.\w+|noreply\.github\.com)\b)[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b",
+    (r"(?i)\b(?!git@|noreply@|support@github\.com\b)[\w.+-]+@(?!\dx\.|(?:[\w-]+\.)*(?:example\.\w+|noreply\.github\.com)\b)[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b",
      "e-mail address"),
 ]
 NOREPLY = re.compile(r"^(?:\d+\+)?[A-Za-z0-9-]+(?:\[bot\])?@users\.noreply\.github\.com$|^noreply@github\.com$")
 IGNORE_MARK = "scan:ignore"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# Every hook of this repository and the file with its tests.
+HOOK_TESTS = {"hooks/secret-file-guard.py": "checks/test_secret_guard.py", "hooks/secret-mask.py": "checks/test_secret_mask.py",
+              "hooks/pull-reminder.py": "checks/test_pull_reminder.py"}
 LOCAL_TIMEOUT = 30  # seconds for a program that --local starts: it runs inside `git pull`, which must not hang
 
 
@@ -114,8 +118,8 @@ def decode(blob):
     return blob.replace(b"\0", b"").decode("utf-8", "replace")
 
 
-def run(cmd, data=None, timeout=None):
-    r = subprocess.run(cmd, input=data, capture_output=True, timeout=timeout)
+def run(cmd, data=None, timeout=None, env=None):
+    r = subprocess.run(cmd, input=data, capture_output=True, timeout=timeout, env=env)
     return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
 
 
@@ -385,49 +389,87 @@ def check_allowlist(rev):
             fail("allowlist", f".gitignore allows /{p}, but nothing there is tracked")
 
 
-def check_guard(rev):
-    if "hooks/secret-file-guard.py" not in files(rev, "hooks/"):
-        fail("guard", "hooks/secret-file-guard.py is not tracked")
+def unchanged(rev, *paths):
+    """Whether a commit (rev "") or a push leaves these files as they were, so that their tests need not run again."""
+    if rev == "":
+        return not git("diff", "--cached", "--name-only", "--", *paths)
+    return bool(rev) and any(git("ls-tree", "-r", r, *paths) == git("ls-tree", "-r", rev, *paths) for r in on_remote_main())
+
+
+def check_hooks(rev):
+    needed = [*HOOK_TESTS, *HOOK_TESTS.values(), "checks/run.py"]  # one test compares the token formats of the mask with those of this file
+    tracked_here = files(rev, "hooks/", "checks/")
+    lacking = [name for name in needed if name not in tracked_here]
+    for name in lacking:
+        fail("hooks", f"{name} is not tracked")
+    for name in tracked_here:
+        if name.startswith("hooks/") and name not in HOOK_TESTS:
+            fail("hooks", f"{name} has no test: write one in checks/ and add both to HOOK_TESTS in checks/run.py")
+    if lacking or unchanged(rev, *needed):
         return
     with tempfile.TemporaryDirectory() as tmp:
-        for name in ("hooks/secret-file-guard.py", "checks/test_secret_guard.py"):
-            (Path(tmp) / Path(name).name).write_bytes(read(name, rev))
-        r = subprocess.run([sys.executable, str(Path(tmp) / "test_secret_guard.py")], capture_output=True,
-                           env={**os.environ, "GUARD_PATH": str(Path(tmp) / "secret-file-guard.py")})
-        if r.returncode != 0:
-            fail("guard", (r.stdout + r.stderr).decode("utf-8", "replace").strip())
+        for name in needed:
+            (Path(tmp) / name).parent.mkdir(exist_ok=True)
+            (Path(tmp) / name).write_bytes(read(name, rev))
+        env = {k: v for k, v in os.environ.items() if k not in ("GUARD_PATH", "MASK_PATH", "REMINDER_PATH")}  # they name another copy to test
+        tests = [subprocess.Popen([sys.executable, str(Path(tmp) / test)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+                 for test in HOOK_TESTS.values()]
+        for test in tests:
+            out = test.communicate()[0]
+            if test.returncode != 0:
+                fail("hooks", out.decode("utf-8", "replace").strip())
 
 
-# python3 "$HOME/.claude/hooks/secret-file-guard.py", py -3 ..., "C:/some where/python.exe" ...; `&` is PowerShell's way to run a quoted path
-GUARD_COMMAND = re.compile(r"""(?:&\ |exec\ )? (?:"(?:[^"]*/)?PYTHON" | (?:[^\s"'|;&\#]*/)?PYTHON) (?:\ -3)?\ +
-    (?:"[^"]*/hooks/secret-file-guard\.py" | [^\s"'|;&]*/hooks/secret-file-guard\.py)""".replace("PYTHON", r"py(?:thon[\d.]*)?(?:\.exe)?"), re.X)
+INVENTED = "invented" + "-v4lue" * 3  # what the mask must hide when a variable called CHECK_TOKEN holds it
+A_FILE = "a file that holds it"
+# Event, file in hooks/, what its matcher must cover (* is everything), how it runs ("block": a crash must block the call);
+# and for --local: a call, the answer that shows that the hook works, and what to say otherwise.
+WIRING = (
+    ("PreToolUse", "secret-file-guard.py", {"Bash", "Read", "Grep", "PowerShell"}, "block", {"tool_name": "Read", "tool_input": {"file_path": "credentials.json"}},
+     lambda said: said["permissionDecision"] == "deny", "did not deny a call that reads credentials.json"),
+    ("PreToolUse", "secret-mask.py", {"Write"}, "wait", {"tool_name": "Write", "tool_input": {"file_path": A_FILE, "content": "[hidden: CHECK_TOKEN]"}},
+     lambda said: said["permissionDecision"] == "deny", "did not stop a Write that puts the mask in place of a secret"),
+    ("PostToolUse", "secret-mask.py", {"*"}, "wait", {"tool_name": "Bash", "tool_input": {}, "tool_response": {"stdout": INVENTED}},
+     lambda said: said["updatedToolOutput"] == {"stdout": "[hidden: CHECK_TOKEN]"}, "did not hide a secret in an output"),
+    ("PostToolUseFailure", "secret-mask.py", {"*"}, "wait", {"tool_name": "Bash", "tool_input": {}, "error": INVENTED},
+     lambda said: "CHECK_TOKEN" in said["additionalContext"], "did not report a secret in the output of a failed call"),
+    ("SessionStart", "pull-reminder.py", {"startup"}, "background", {}, lambda said: "pull-reminder.py failed" not in said["additionalContext"], "did not run"))
+# python3 "$HOME/.claude/hooks/NAME", py -3 ..., "C:/some where/python.exe" ...; `&` is PowerShell's way to run a quoted path
+HOOK_COMMAND = r"""(?:&\ |exec\ )? (?:"(?:[^"]*/)?PYTHON" | (?:[^\s"'|;&\#]*/)?PYTHON) (?:\ -3)?\ +
+    (?:"[^"]*/hooks/NAME" | [^\s"'|;&]*/hooks/NAME)""".replace("PYTHON", r"py(?:thon[\d.]*)?(?:\.exe)?")
+
+
+def wired(settings, event, script):
+    """(matcher, hook) of every entry that runs this file at this event."""
+    return [(m.get("matcher") or "", h) for m in settings.get("hooks", {}).get(event, []) for h in m.get("hooks", []) if script in h.get("command", "")]
 
 
 def wiring_problems(where, settings):
-    """The guard must run fail-closed on every tool it covers."""
-    entries = [(m.get("matcher", ""), h)
-               for m in settings.get("hooks", {}).get("PreToolUse", [])
-               for h in m.get("hooks", []) if "secret-file-guard.py" in h.get("command", "")]
-    if len(entries) != 1:
-        return [f"{where} must wire secret-file-guard.py once in PreToolUse, found {len(entries)}"]
-    matcher, hook = entries[0]
-    out = []
-    if settings.get("disableAllHooks"):
-        out.append(f"{where}: disableAllHooks is set, so no hook runs, the guard included")
-    if not GUARD_COMMAND.fullmatch(hook["command"].replace("\\", "/").strip()):
-        out.append(f"{where}: the guard command must be Python with hooks/secret-file-guard.py and nothing else: what stands "
-                   "before or after it (such as `|| true`) can hide a failure")
-    if hook.get("if"):
-        out.append(f'{where}: guard hook has an "if" rule, so it runs only for the calls that match it')
-    if hook.get("async") or hook.get("asyncRewake"):
-        out.append(f"{where}: guard hook runs in the background (async), so it cannot block a call")
-    missing = {"Bash", "Read", "Grep", "PowerShell"} - set(matcher.split("|"))
-    if missing and matcher not in ("", "*"):  # these two match every tool
-        out.append(f"{where}: guard matcher lacks {', '.join(sorted(missing))}")
-    if hook.get("onFailure") != "block":
-        out.append(f'{where}: guard hook needs "onFailure": "block": without it a crashed guard lets every call through')
-    if not isinstance(hook.get("timeout"), int) or hook["timeout"] < 10:
-        out.append(f"{where}: guard hook timeout must be >= 10 s: with onFailure block a slow start blocks the call")
+    """Every shared hook must run once per event, on all its tools, and nothing may hide that it failed."""
+    out = [f"{where}: disableAllHooks is set, so no hook runs, the guard included"] if settings.get("disableAllHooks") else []
+    for event, script, needs, mode, *_ in WIRING:
+        entries, name = wired(settings, event, script), f"{where}: {script} in {event}"
+        if len(entries) != 1:
+            out.append(f"{where} must wire {script} once in {event}, found {len(entries)}")
+            continue
+        matcher, hook = entries[0]
+        if not re.fullmatch(HOOK_COMMAND.replace("NAME", re.escape(script)), hook["command"].replace("\\", "/").strip(), re.X):
+            out.append(f"{name}: the command must be Python with hooks/{script} and nothing else: what stands before or after it "
+                       "(such as `|| true`) can hide a failure")
+        if hook.get("if"):
+            out.append(f'{name} has an "if" rule, so it runs only for the calls that match it')
+        if mode == "background" and not hook.get("async"):
+            out.append(f'{name} needs "async": true: without it a slow network delays every start')
+        if mode != "background" and (hook.get("async") or hook.get("asyncRewake")):
+            out.append(f"{name} runs in the background (async), so it can neither block a call nor change its output")
+        if matcher not in ("", "*") and not needs <= set(matcher.split("|")):  # these two match everything
+            out.append(f"{name}: the matcher lacks {', '.join(sorted(needs - set(matcher.split('|'))))}")
+        if mode == "block" and hook.get("onFailure") != "block":
+            out.append(f'{name} needs "onFailure": "block": without it a crashed guard lets every call through')
+        if mode != "block" and hook.get("onFailure") == "block":
+            out.append(f'{name} must not have "onFailure": "block": this hook is a second layer, and a crash of it would stop all work')
+        if mode != "background" and (not isinstance(hook.get("timeout"), int) or hook["timeout"] < 10):
+            out.append(f"{name}: the timeout must be >= 10 s: a slow start would block the call or let the output through unchecked")
     return out
 
 
@@ -440,34 +482,38 @@ def hook_shell(hook):
     return [str(bash[0]), "-c"] if bash and hook.get("shell") != "powershell" else ["powershell", "-NoProfile", "-Command"]
 
 
-def guard_answer_problem(where, settings):
-    """Run the wired command once with a call it must deny: settings that look right can still point to nothing."""
-    hook = next(h for m in settings["hooks"]["PreToolUse"] for h in m.get("hooks", []) if "secret-file-guard.py" in h.get("command", ""))
-    call = json.dumps({"tool_name": "Read", "tool_input": {"file_path": "credentials.json"}}).encode()
-    try:
-        rc, out, _ = run([*hook_shell(hook), hook["command"]], call, hook["timeout"])
-        if json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny":
-            return []
-        why = f"exit code {rc}"
-    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as e:
-        why = type(e).__name__
-    return [f"{where}: the guard hook did not deny a call that reads credentials.json ({why}): run its command by hand to see why"]
+def trial_problems(where, settings):
+    """Run every wired command once: settings that look right can still point to nothing."""
+    out = []
+    with tempfile.TemporaryDirectory() as tmp:
+        place = Path(tmp) / "x"
+        place.write_text(INVENTED, encoding="utf-8")
+        for event, script, *_, call, good, problem in WIRING:
+            hook = wired(settings, event, script)[0][1]
+            data = json.dumps({"hook_event_name": event, "cwd": str(ROOT), **call}).replace(A_FILE, place.as_posix()).encode()
+            try:
+                rc, said, _ = run([*hook_shell(hook), hook["command"]], data, hook.get("timeout", LOCAL_TIMEOUT), {**os.environ, "CHECK_TOKEN": INVENTED})
+                if rc == 0 and (good(json.loads(said)["hookSpecificOutput"]) if said.strip() else event == "SessionStart"):  # no news, no text
+                    continue
+                why = f"exit code {rc}"
+            except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as e:
+                why = type(e).__name__
+            out.append(f"{where}: {script} in {event} {problem} ({why}): run its command by hand to see why")
+    return out
 
 
 def load_json(raw):
     return json.loads(decode(raw).lstrip("\ufeff"))
 
 
-def check_guard_wiring(rev):
+def check_wiring(rev):
     for problem in wiring_problems("settings.portable.json", load_json(read("settings.portable.json", rev))):
         fail("wiring", problem)
 
 
 def check_selftest(rev):
     paths = ("checks/run.py", "checks/test_run.py", "bin/md-toc.py", ".githooks/")
-    if rev == "" and not git("diff", "--cached", "--name-only", "--", *paths):
-        return
-    if rev and any(git("ls-tree", "-r", r, *paths) == git("ls-tree", "-r", rev, *paths) for r in on_remote_main()):
+    if unchanged(rev, *paths):
         return
     with tempfile.TemporaryDirectory() as tmp:
         for name in files(rev, *paths):
@@ -549,7 +595,7 @@ def check_local_settings():
     if os.environ.get("CLAUDE_CODE_EFFORT_LEVEL"):
         fail("settings", "CLAUDE_CODE_EFFORT_LEVEL is set in the environment: it overrides the effort of every session "
                          "and agent file; unset it in the shell profile (Windows: user environment variables)")
-    for problem in wiring_problems("settings.json", local) or guard_answer_problem("settings.json", local):
+    for problem in wiring_problems("settings.json", local) or trial_problems("settings.json", local):
         fail("wiring", problem)
 
 
@@ -606,7 +652,7 @@ def run_tree(rev, deny):
     """Every check that judges one state of the files."""
     start = len(FAILS)
     attempt(check_scan, rev, deny)
-    for check in (check_agents, check_toc, check_allowlist, check_guard, check_guard_wiring, check_selftest):
+    for check in (check_agents, check_toc, check_allowlist, check_hooks, check_wiring, check_selftest):
         attempt(check, rev)
     if rev:
         FAILS[start:] = [f"{text} (in commit {rev[:10]})" for text in FAILS[start:]]

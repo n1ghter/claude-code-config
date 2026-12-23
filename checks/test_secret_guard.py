@@ -1178,7 +1178,7 @@ def load(path):
 
 def wrong(guard):
     """The cases on which a loaded guard decides something else than expected, or takes too long."""
-    bad, start = [], time.perf_counter()
+    bad, start = [], time.process_time()
     for expected, tool, inp in CASES:
         try:
             got = "deny" if guard.decide(tool, inp) else "allow"
@@ -1186,8 +1186,8 @@ def wrong(guard):
             got = f"a crash ({type(e).__name__}: {e})"
         if got != expected:
             bad.append(f"{expected:5} expected, got {got}: {tool} {json.dumps(inp)[:110]}")
-    if time.perf_counter() - start > 5:
-        bad.append(f"{len(CASES)} decisions took {time.perf_counter() - start:.0f} s; together they need well under a second")
+    if time.process_time() - start > 5:
+        bad.append(f"{len(CASES)} decisions took {time.process_time() - start:.0f} s; together they need well under a second")
     return bad
 
 

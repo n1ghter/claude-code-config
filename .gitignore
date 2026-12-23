@@ -28,6 +28,8 @@
 !/hooks/
 /hooks/*
 !/hooks/secret-file-guard.py
+!/hooks/secret-mask.py
+!/hooks/pull-reminder.py
 
 # rules/ is the place for machine-specific instructions (loaded automatically, never tracked).
 .DS_Store

@@ -1,0 +1,8 @@
+# Once a month Dependabot looks for new versions of the actions that the workflow uses and opens a pull request for each.
+# There are no other dependencies: the checks and the hooks need only git and Python.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
