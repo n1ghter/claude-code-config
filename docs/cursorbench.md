@@ -16,7 +16,8 @@ Why the agents in this repository run on these models and efforts. The routing i
 
 | Piece | Runs on | Why |
 |---|---|---|
-| Opus Low / Medium / High | Opus 5.6 at low, medium, high | Better than 5.5 at the same effort on all four benchmarks. Medium and High are also cheaper; Low costs more on three of the four |
+| Opus Medium / High | Opus 5.6 at medium, high | Better than 5.5 at the same effort on all four benchmarks, and cheaper. Every task that touches code or needs the rules of a project |
+| Opus Low | Opus 5.6 low, without `CLAUDE.md`, memory and skills | Short work that needs none of the rules: checks against given criteria, evidence, texts. As good as medium in the benchmarks, and it starts almost empty |
 | Second review finder | Sonnet 5.6 high | A different model finds different defects; High is its rung for that |
 | Refuter | Opus 5.6 low | One claim, a few reads. In my own comparison as accurate as 5.5 low |
 | Explore | Haiku 5.5 medium | Code search is cheap to check, and there is no Haiku 5.6 |
@@ -29,6 +30,18 @@ on all four benchmarks at a multiple of the cost). Tried in October on the 5.5 m
 
 **A second run finds a little more than a higher effort, and costs more.** That is the result of a small test of my own, and the
 difference was a few points. For a small budget raise the effort. When a miss is expensive, add a second run, best on another model.
+
+### What each agent may use
+
+Every agent file has a `tools:` list. An agent without one gets every tool of the session, and the descriptions of all connectors and
+skills are then part of each of its requests. In my setup most of what can be saved is there, not in a lower effort.
+
+- **Left out on purpose:** connectors, artifacts, browser and desktop control. My agents used them in few runs, and those tasks go to
+  the built-in `general-purpose` agent. A side effect: the agents cannot send mail or chat messages.
+- **`Skill` is left out too,** because it brings the list of all skills with it. A brief names the path of a `SKILL.md` instead.
+- **The folder of the session matters more than any list:** its rules are loaded by the session and by most of its agents. Start long
+  work in the repository that it belongs to.
+- `repomix` before work on a whole repository was a rule here once. Hardly any run followed it, so the rule is gone.
 
 ## Figures
 
