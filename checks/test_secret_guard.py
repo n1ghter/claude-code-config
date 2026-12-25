@@ -28,7 +28,8 @@ id_rsa id_dsa id_ecdsa id_ed25519 id_ed25519_work server.pem tls.key prod.tfvars
 .aws/credentials .docker/config.json .kube/config .config/gh/hosts.yml /proc/1/environ
 google-credentials.json application_default_credentials.json credentials.yaml credentials.toml .my.cnf .sentryclirc .config/glab-cli/config.yml /run/secrets/db_password
 settings*.json .claude/set*.json .claude/*.json .e* .en? .[e]nv {a.txt,.env} conf/{dev,prod}.env cred*.json id_* id_r* id_ed* sec*.yaml secr*.json
-.net* .npm* claude_desktop*.json
+.net* .npm* claude_desktop*.json claude_* claude*.json claude* ./claude* ../claude* ~/claude* /srv/docs/claude* Claude/claude* AppData/Roaming/Claude/claude* .config/Claude/*.json
+Claude/*.json http-client.private.env.json
 next.js/.env x-ts/credentials.json y-template/.env.local schema/id_rsa example/secrets.yaml .env.test .env.ci .env.txt
 .zshrc .zshenv .zprofile .zlogin .bashrc .bash_profile .profile .dev.vars .secrets token.json local.settings.json client_secret_1.apps.json
 x-firebase-adminsdk-1.json terraform.tfstate terraform.tfstate.backup prod.tfvars.json kubeconfig prod-kubeconfig.yaml AuthKey.p8 key.ppk rclone.conf wp-config.php
@@ -39,6 +40,7 @@ secrets.dev.yaml secrets-staging.json secrets_test.yml secret.qa.toml secrets.li
 HARMLESS_FILES = """
 README.md .env.example .env.sample .env.dist .env.template .env.tmpl .env.schema .env.local.example .env.md .env.ts .env.d.ts .env.js .env.py src/env.ts environment.py
 credentials.example.json credentials.md settings.json package.json id_rsa.pub config.json app/config secretary.json monkey.txt
+http-client.env.json docs/claude* ./a/docs/claude* agents/{bash,claude}*
 .mcp.json locales/en/auth.json src/lang/auth.json i18n/auth.json translations/lv/auth.json messages/auth.json *.md s*.json .g* {a,b}.txt glab-cli/README.md
 public.pem public.key pubkey.pem ca.pem cert.pem chain.pem fullchain.pem server-cert.pem public_key.pem cacert.pem ca-bundle.pem dhparam.pem
 example.env .env.default .env.defaults templates/secret.yaml chart/templates/app-secrets.yaml .github/workflows/secrets.yml fixtures/auth.json openapi/auth.json
@@ -367,6 +369,21 @@ function f(){ cat .env; }; f
 while read -r l; do cat; done < .env
 cat ~/.zshrc
 tail -3 ~/.zshrc
+cat ~/Library/Application\ Support/Claude/*.json
+cat "$HOME/Library/Application Support/Claude/"claude*
+cd ~/Library/Application\ Support/Claude && cat claude*
+cat "$APPDATA/Claude/"claude*
+D=~/.config/Claude; cat "$D"/claude*
+cat "$APP_FOLDER"/claude*
+grep export ~/.zshrc
+grep -n '^export' ~/.zprofile
+grep -o 'export .*' ~/.zshrc
+grep -n 'export\|alias' ~/.zshrc
+cat ~/.zshrc | grep export
+grep -oE '(alias )?[A-Z_]+[^ ]*' ~/.zshrc
+grep '\(alias \)\?.*' ~/.zshrc
+grep Basic ~/.zshrc
+docker inspect app | grep User
 grep -n JIRA ~/.zshrc
 grep -i docker ~/.zshrc
 grep '^export API_KEY=' ~/.zshrc
@@ -388,6 +405,29 @@ sed 's/=.*//' .env
 awk -F= '{print $1}' .env
 grep -o '^[^=]*' .env
 grep -o '^[^=]*' credentials.json
+env | grep -oE '^(GITLAB|JIRA).*'
+env | grep -oE '^JIRA_[A-Z_]*=[a-z]*'
+env | grep -oE '(GITLAB|JIRA)[A-Z_]*=.'
+env | grep -oE '^(GITLAB|JIRA)[^ ]*'
+grep -oE '^(DB|KEY)[A-Za-z0-9_]+' .env
+grep -oE '^DB_[A-Z_]+' credentials.json
+env | grep -oE '^JIRA|[A-Za-z]+'
+env | grep -oE '^(JIRA|.*)'
+env | grep -oE '^(JIRA|KEY=.*)'
+env | grep -oE '^JIRA_[A-Z]+|TOKEN=.*'
+grep -oE '^DB[0-z]*' .env
+grep -oE '^DB[--z]*' .env
+jq 'keys[]|select(input|debug)' credentials.json
+jq '(keys|select(length>0)),(.)' credentials.json
+jq '[paths|join(".")],.' credentials.json
+jq '(keys|select(length>0)),.' credentials.json
+jq 'select(.a|not)' credentials.json
+jq 'keys,select(.b)' credentials.json
+jq '[paths(scalars) as $p|{p:$p,v:getpath($p)}]|map(select(.v))' credentials.json
+grep -n bearer ~/.zshrc
+grep -n Bearer ~/.zshrc
+docker inspect app | grep Bearer
+grep -n JIRA_URL ~/.zshrc
 grep -oE '^[A-Za-z0-9_]+' .env
 grep -E '^DB_(HOST|PASSWORD)=' .env
 sed -n 's/^API_KEY=/&/p' .env
@@ -647,6 +687,10 @@ T=$(grep '^API_KEY=' .env | cut -d= -f2-); ./deploy --token "$T"
 T=$(cat .env); echo "${#T}"
 T=$(gh auth token); echo done
 jq '[paths(scalars)|map(tostring)|join(".")]' credentials.json
+jq '[paths(scalars)|map(tostring)|join(".")]|map(select(startswith("env")|not))|.[0:60]' credentials.json
+jq 'keys[]|select(contains("a") or endswith("b"))' credentials.json
+jq 'keys[]|select(. != "a(b")' credentials.json
+jq '[paths|map(tostring)|join(".")]|.[]|select(test("a(b|c)$";"i"))' credentials.json
 jq 'keys' credentials.json
 jq -r '.services | keys[]' credentials.json
 jq -r .services.jira.url credentials.json
@@ -775,6 +819,10 @@ security find-generic-password -s my-tag
 f(){ cat "$1"; }; f notes.md
 while read -r l; do cat notes.md; done < .env
 grep -n docker ~/.zshrc
+grep -c export ~/.zshrc
+cat ~/.zshrc | grep export | cut -d= -f1
+tail -5 ~/Library/Application\ Support/Claude/logs/*.log
+cat ~/Library/Application\ Support/Claude/*.log
 grep '^export EDITOR=' ~/.zshrc
 source ~/.zshrc && ./run.sh
 grep '^SITE_URL=' .env
@@ -795,6 +843,17 @@ grep -o '^[^=]*=' .env
 cut -s -d= -f1 .env*
 grep '^DB_CONNECTION=' .env
 grep -oE '^(export )?[A-Z_]+=' .env
+env | grep -oE '^(GITLAB|GITHUB|JIRA)[A-Z_]*' | sort -u
+env | grep -o '^\(GITLAB\|JIRA\)[A-Z_]*'
+env | grep -o '^GITLAB[A-Z_]*'
+env | grep -o JIRA_TOKEN
+grep -oP '^\w+=' .env
+env | grep -o '^CLAUDE[A-Z_]*EFFORT[A-Z_]*'
+grep -oE '^(export +)?(DB|REDIS)(_[A-Z]+)*=' .env
+env | grep -o '^\(export \)\?JIRA[A-Z_]*='
+grep -oE '^(export )?(DB|REDIS)_[A-Z_]+=' .env
+git show HEAD --format= -- agents/{bash,ci,claude}* README.md
+git grep -n '"local"' origin/main -- http-requests/http-client.env.json
 sed -n 's/^\([A-Z_]*\)=.*/\1/p' .env
 sed -n '$=' .env
 awk 'END{print NR}' .env

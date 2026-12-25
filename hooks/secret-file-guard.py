@@ -63,19 +63,21 @@ SECRET_NAME = re.compile(
     r"|\.(zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|profile)|\.claude\.json|(claude_desktop|mcp)_config\.json", re.I)
 SECRET_PATH = re.compile(
     r"(^|/)(\.(aws|cargo|gem)/credentials[^/]*|\.docker/config\.json[^/]*|\.kube/config[^/]*|gh/hosts\.yml|glab-cli/config\.yml|run/secrets/[^/]+"
-    r"|proc/[^/]+/environ|\.claude/[^/]*\*[^/]*\.json|\.ssh/(?!config|known_hosts|authorized_keys|allowed_signers|[^/]*\.pub$)[^/]+"
+    r"|proc/[^/]+/environ|(\.claude|(?-i:Claude))/[^/]*\*[^/]*\.json|\.ssh/(?!config|known_hosts|authorized_keys|allowed_signers|[^/]*\.pub$)[^/]+"
     r"|\.aws/(\*|sso/cache/[^/]+)|\.m2/settings\.xml|\.gradle/gradle\.properties|gcloud/legacy_credentials/.+|huggingface/token)$", re.I)
 # Lines NAME=value: a filter can cut the values off.
 PAIRS_NAME = re.compile(r"[\w.-]*\.env(rc|[._~*?-].*)?|\.dev\.vars|environ|(\.(?:zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|profile))", re.I)
 NOT_SECRET = re.compile(
     r"(^|[._-])(example|sample|dist|template|tmpl|schema)([._-]|$)|\.env\.defaults?$|\.(mdx?|py|rb|go|rs|java|nix|html|vue|[cm]?[jt]sx?)$"
     r"|(^|[._-])(public([._-]?key)?|pubkey|pub)\.(pem|key)$|(^|[._-])(ca|cacerts?|crt|csr|certs?|certificates?|chain|fullchain|bundle|dhparams?)\.pem$"
-    r"|(^|[._-])(check|detect|scan|find|sealed|external|encrypted|enc)[._-]secrets?\b", re.I)
+    r"|(^|[._-])(check|detect|scan|find|sealed|external|encrypted|enc)[._-]secrets?\b|^http-client\.env\.json$", re.I)
 NOT_SECRET_PATH = re.compile(r"(^|/)((locales?|lang|i18n|translations?|messages|fixtures?|openapi)/.*(auth|token)\.json"
                              r"|templates/[^/]*secrets?\.ya?ml|\.github/workflows/[^/]+)$", re.I)
 # A glob such as settings*.json or .e* counts when it can match one of these.
 GLOB_NAMES = (".env .env.local credentials.json settings.local.json secrets.yaml secrets.json id_rsa id_ed25519 .netrc .npmrc .zshrc .bashrc"
               " claude_desktop_config.json").split()
+# `claude*` matches that last one, but not in a folder of a project: a relative path without a variable (x), whose last folder is not the app's.
+IN_PROJECT = re.compile(r"(\./)?(?!(.*/)?x/)([ .-]*\w[\w .-]*/)+(?<!claude/)claude\*", re.I)
 
 SECRET_VAR = re.compile(
     r"(\w*_)?(\w*(TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE)|SECRETS|PASSWORDS|COOKIE|CREDENTIALS?|CREDS|JWT|DSN|(API|ACCESS|AUTH)_?(KEY|TOKEN)S"
@@ -90,7 +92,7 @@ HARMLESS_KEY = re.compile(r"([A-Z0-9_]+_)?(CACHE|PRIMARY|FOREIGN|SORT|PARTITION|
                           r"|OBJECT|GROUP|MAP|INDEX|LOOKUP|CONFIG|REGISTRY|HOT|SHORTCUT)_KEY|(HAS|USE|IS|NO|SKIP|NEEDS?)_\w+")
 # Wider: a setting whose value may be shown must not even look secret.
 LOOKS_SECRET = re.compile(
-    r"(?i)TOKEN|SECRET|PASS|PWD|PAT$|KEY|CRED|COOKIE|AUTH|DSN|JWT|CERT|SALT|SIGN|SESSION|WEBHOOK|PROXY|LICEN[CS]E|CONNECTION_?STR"
+    r"(?i)TOKEN|SECRET|PASS|PWD|PAT$|KEY|CRED|COOKIE|AUTH|BEARER|DSN|JWT|CERT|SALT|SIGN|SESSION|WEBHOOK|PROXY|LICEN[CS]E|CONNECTION_?STR"
     r"|(DATABASE|DB|REDIS|MONGO\w*|POSTGRES\w*|PG|MYSQL|AMQP|RABBIT\w*|BROKER|ELASTIC\w*|CACHE|QUEUE|SMTP|MAIL\w*|REPO\w*|GIT)_?UR[IL]$")
 
 
@@ -141,7 +143,8 @@ def covered(word):
             continue
         if SECRET_PATH.search(path) or SECRET_NAME.fullmatch(bare) or SECRET_NAME.fullmatch(filled):
             return True
-        if re.match(r"(\.\w|\w{3})[^*?[]*[*?[]|\*.*(cred|secret)", name) and any(fnmatch.fnmatchcase(n, name.lower()) for n in GLOB_NAMES):
+        if (re.match(r"(\.\w|\w{3})[^*?[]*[*?[]|\*.*(cred|secret)", name) and not IN_PROJECT.fullmatch(path)
+                and any(fnmatch.fnmatchcase(n, name.lower()) for n in GLOB_NAMES)):
             return True
     return False
 
@@ -483,6 +486,9 @@ WRAPPERS = {
 # Their long options without a value; every other one takes the next word.
 NO_VALUE = (r"--(?!(rm|it|interactive|tty|detach|init|privileged|read-only|quiet|no-|build|service-ports|use-aliases|remove-orphans|stdin|null|verbose"
             r"|foreground|preserve-|login|background|non-interactive|ignore-env|open-tty|exit|differences|help|version)).*")
+NAME_PART = r"(?:\w|\[(?:(?![\d-]-[A-Za-z_])[\w-])+\]|\\w)[*+?]?"  # not [0-z], which has a `=` in it
+NAMES_ONLY = re.compile(  # what `grep -o` prints for it has no `=` with something behind it: a fixed word, ^NAME, ^(A|B)_[A-Z]*=, ^[^=]*=
+    rf"\w+|\^(\\?\(?export[ +]+\\?\)?\\?\??)?(?:{NAME_PART}|\\?\((?:{NAME_PART})+(?:\\?\|(?:{NAME_PART})+)*\\?\)[*+?]?)+=?|\^\[\^=\][*+]=")
 QUIET_GREP = {"-q", "-c", "-l", "--quiet", "--silent", "--count", "--files-with-matches", "--files-without-match", "--files"}
 QUIET_GIT = re.compile(r"--(stat|shortstat|numstat|dirstat|summary|quiet|no-patch)\b.*|-[qs]")
 GIT_READS = {"cat-file": {"-p", "--textconv", "--filters"}, "format-patch": {"--stdout"}, "blame": None, "annotate": None}  # None: always
@@ -497,10 +503,12 @@ VALUES = {  # options that take a value, short and long
 JQ_PATH = r"""(?:\.[\w-]+|\."[^"]+"|\["[^"]+"\]|\[\$?\w*\]|\.)*"""
 HARMLESS_FIELD = r"(?:url|base_?url|host(?:name)?|port|user(?:name)?|login|project|region|version|currentContext|credsStore|command|type|name|enabled|model)"
 DATABASE = r"(?i:.*(?:\bdb|database|redis|mongo|postgres|mysql|amqp|broker|dsn))"
+JQ_TEST = (r"""(?:"[^"]*"|\b(?:test|contains|inside|startswith|endswith|length|type|has|any|all|map|tostring|ascii_downcase|not|and|or|null|true|false)\b"""
+           r"""|[\s.;|,!=<>?\d\[\]-])""")  # what may stand in a select()
 JQ_NAMES = re.compile(  # keys, paths, length or type of something; or one setting that is no secret by its name; or no output at all
     r"""[\s\[(]* (?:""" + JQ_PATH + r"""\??\s*(?://\s*(?:\{\}|\[\])\s*)?\|\s*)*
     [\s\[(]* (?:keys(?:_unsorted)?(?:\[\])? | to_entries(?:\[\]\s*\|\s*\.key|\s*\|\s*map\(\.key\)) | paths(?:\(\w+\))? | length | type | has\("[^"]*"\)) [\s\])]*
-    (?:\|\s*(?:map\(tostring\) | (?:map\()?select\(test\("[^"]*"(?:;\s*"\w*")?\)\)\)? | join\("[^"]*"\) | length | sort | unique | \.\[\]) [\s\])]*)*
+    (?:\|\s*(?:map\(tostring\) | (?:map\()?select\((?:""" + JQ_TEST + r"""|\(""" + JQ_TEST + r"""*\))*\)\)? | \.\[-?\d*:-?\d*\] | join\("[^"]*"\) | length | sort | unique | \.\[\]) [\s\])]*)*
     |\s*(?!""" + DATABASE + ")" + JQ_PATH + r"""\.""" + HARMLESS_FIELD + r"""\??(?:\s*//\s*(?:empty|"[^"]*"))?\s*
     |\s*""" + JQ_PATH + r"""\s*[!=]=\s*(?:null|"")\s*|\s*empty\s*""", re.X | re.I)
 TOKEN_COMMAND = re.compile(
@@ -595,9 +603,14 @@ def picks_lines(pattern):
 
 
 def harmless_words(pattern):
-    """True when a pattern has only plain lower-case words, or names of fields of a container, and none looks secret or names a database."""
+    """True when a pattern has only plain lower-case words, or names of fields of a container, and none looks secret or names a database.
+
+    `export` is in every line that sets a variable, and a group that may be absent, as in `(alias )?.*`, picks nothing.
+    """
+    if re.search(r"\)\\?[?*{]", pattern):
+        return False
     parts = [re.sub(r"\[[^]]*\]|\\[a-zA-Z]|\{[\d,]*\}|\\?[()?*+^$.]|[/:;\"'`=, -]+", " ", p).split() for p in re.split(r"\\?\|", pattern)]
-    return all(max(map(len, words), default=0) > 2 and all(re.fullmatch(r"[a-z][a-z0-9_]*|" + HARMLESS_IN_CONFIG, w) and not LOOKS_SECRET.search(w)
+    return all(max(map(len, words), default=0) > 2 and all(re.fullmatch(r"(?!export$)[a-z][a-z0-9_]*|" + HARMLESS_IN_CONFIG, w) and not LOOKS_SECRET.search(w)
                                                           and not re.match(DATABASE, w) for w in words) for words in parts)
 
 
@@ -1081,8 +1094,7 @@ class Judge:
             if programs and not (given.keys() & {"-v", "-A", "-B", "-C", "-z", "--invert-match", "--context", "--after-context", "--before-context", "--null-data"}
                                  or any(o[1:].isdigit() for o in given)):
                 names = flow.pairs and given.keys() & {"-o", "--only-matching"} and all(
-                    re.fullmatch(r"\^(\(?export[ +]+\)?\??)?\(?((\[[\w-]+\]|\\w)[*+]?)+\)?=?|\^\[\^=\][*+]=", p)
-                    and (p[-1] == "=" or not re.search(r"\\w|a-z.*\d|\d.*a-z", p)) for p in programs)  # letters and digits fit a whole line of a private key
+                    NAMES_ONLY.fullmatch(p) and (p[-1] == "=" or not re.search(r"\\w|a-z.*\d|\d.*a-z", p)) for p in programs)  # letters and digits fit a whole line of a private key
                 words = flow.mixed and all(map(harmless_words, programs)) and not (flow.pairs and given.keys() & {"-i", "--ignore-case"})
                 if names or words or all(map(shows_one_setting, programs)):
                     return None
