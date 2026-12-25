@@ -31,8 +31,9 @@ Checks:
 
 --local checks (pull does not merge settings.portable.json, and an old Claude Code cannot run a new model):
   settings   this machine's settings.json has the same plain top-level values, spawn depth, subagent model and effort
-             level for that model as settings.portable.json (only those keys are read and printed), and
-             CLAUDE_CODE_EFFORT_LEVEL, which overrides every agent's effort, is not set
+             level for that model as settings.portable.json (only those keys are read and printed), and nothing
+             overrides the model or the effort in the agent files: no effort cap, no forced model, no effort level or
+             other subagent model in the environment
   wiring     the same wiring as above, in settings.json (the commands themselves may differ), and these commands work:
              the guard denies a call that reads a credentials file, the mask hides a value, the reminder runs
   version    the terminal `claude` and the newest desktop session are at least the highest min= in models.txt
@@ -526,16 +527,23 @@ def check_selftest(rev):
 
 # --local: what this machine really runs. Only the keys named here are read; no other value is ever printed.
 
+SHARED_ENV = ("CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH", "CLAUDE_CODE_SUBAGENT_MODEL")
+# Not in the shared file on purpose: they override the effort: or the model: of every agent file.
+OVERRIDES = ("CLAUDE_CODE_EFFORT_LEVEL", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE")
+
+
 def shared_values(settings, model_id, plain):
-    env = settings.get("env") or {}
-    level = ((settings.get("modelSettings") or {}).get(model_id) or {}).get("effortLevel")
+    env, own = settings.get("env") or {}, (settings.get("modelSettings") or {}).get(model_id) or {}
+
+    def cap(level):  # an effort cap holds for the agent files too; "max" caps nothing
+        return None if level == "max" else level
+
     return {
         **{key: settings.get(key) for key in plain},
-        "env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": env.get("CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH"),
-        "env.CLAUDE_CODE_SUBAGENT_MODEL": env.get("CLAUDE_CODE_SUBAGENT_MODEL"),
-        # Not in the shared file on purpose: it overrides every other level, the effort: of the agent files included.
-        "env.CLAUDE_CODE_EFFORT_LEVEL": env.get("CLAUDE_CODE_EFFORT_LEVEL"),
-        f"modelSettings.{model_id}.effortLevel": level,
+        **{f"env.{name}": env.get(name) for name in SHARED_ENV + OVERRIDES},
+        "maxEffortLevel": cap(settings.get("maxEffortLevel")),
+        f"modelSettings.{model_id}.effortLevel": own.get("effortLevel"),
+        f"modelSettings.{model_id}.maxEffortLevel": cap(own.get("maxEffortLevel")),
     }
 
 
@@ -566,16 +574,22 @@ def newest_desktop_version(projects):
         if best and datetime.fromtimestamp(mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S") < best[0][:19]:
             break
         with path.open("rb") as f:
-            f.seek(max(0, path.stat().st_size - 1_000_000))
-            for line in f.read().splitlines():
-                if b'"claude-desktop"' not in line:
-                    continue
-                try:
-                    e = json.loads(line)
-                except ValueError:  # the first line of the tail may be cut
-                    continue
-                if e.get("entrypoint") == "claude-desktop" and e.get("version") and e.get("timestamp"):
-                    best = max(best or ("", ""), (e["timestamp"], e["version"]))
+            end, size, lines = path.stat().st_size, 1_000_000, []
+            while not any(b'"entrypoint"' in line for line in lines[1:]):  # a line can be longer than that, such as a picture
+                f.seek(max(0, end - size))
+                lines = f.read().splitlines()
+                if size >= end:
+                    break
+                size *= 8
+        for line in lines:
+            if b'"claude-desktop"' not in line:
+                continue
+            try:
+                e = json.loads(line)
+            except ValueError:  # the first line of the tail may be cut
+                continue
+            if e.get("entrypoint") == "claude-desktop" and e.get("version") and e.get("timestamp"):
+                best = max(best or ("", ""), (e["timestamp"], e["version"]))
     return best
 
 
@@ -592,9 +606,14 @@ def check_local_settings():
         return
     for problem in settings_problems(portable, local):
         fail("settings", problem)
-    if os.environ.get("CLAUDE_CODE_EFFORT_LEVEL"):
-        fail("settings", "CLAUDE_CODE_EFFORT_LEVEL is set in the environment: it overrides the effort of every session "
-                         "and agent file; unset it in the shell profile (Windows: user environment variables)")
+    unset = "unset it in the shell profile (Windows: user environment variables)"
+    for name in filter(os.environ.get, OVERRIDES):
+        fail("settings", f"{name} is set in the environment: it overrides every agent file; {unset}")
+    for name in SHARED_ENV:
+        here, there = os.environ.get(name), (local.get("env") or {}).get(name)
+        if here and here != there:
+            fail("settings", f"{name} is {here!r} in the environment, but {there!r} in settings.json: a session of the desktop app "
+                             f"takes the first; {unset}")
     for problem in wiring_problems("settings.json", local) or trial_problems("settings.json", local):
         fail("wiring", problem)
 

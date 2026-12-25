@@ -85,8 +85,9 @@ Only a branch or an old commit without a `.githooks` folder runs no hooks at all
 These checks see the repository only. **`checks/run.py --local`** checks the machine. Its own `settings.json` must have
 the same plain top-level values, spawn depth, subagent model and effort level as `settings.portable.json`, and the same
 hooks. It runs each of them as configured: the guard must deny a test call; the mask must hide an invented value, report it when the call
-failed, and refuse a Write that would replace it by the mask; the reminder must start. `CLAUDE_CODE_EFFORT_LEVEL` must not be set (it
-overrides the effort of every agent file); the terminal `claude` and the desktop app must be at least the highest `min=` version in
+failed, and refuse a Write that would replace it by the mask; the reminder must start.
+Nothing may override the agent files: no `CLAUDE_CODE_EFFORT_LEVEL`, no `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`, no `maxEffortLevel` below `max`, and no other subagent model in the
+environment, which the desktop app prefers to `settings.json`. The terminal `claude` and the desktop app must be at least the highest `min=` version in
 `checks/models.txt`.
 If the version of one of the two cannot be read, because it is not installed or has not run yet, that is a note; if neither
 can, it is a failure. `.githooks/post-merge` and `post-rewrite` run it after a pull. Run it by hand after a merge that stopped at a

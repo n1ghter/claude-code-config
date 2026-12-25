@@ -251,6 +251,10 @@ for name, edit, needle in (
     ("old subagent model", lambda s: s["env"].update(CLAUDE_CODE_SUBAGENT_MODEL="old-1"), "SUBAGENT_MODEL is 'old-1'"),
     ("other spawn depth", lambda s: s["env"].update(CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH="2"), "SPAWN_DEPTH is '2'"),
     ("effort override", lambda s: s["env"].update(CLAUDE_CODE_EFFORT_LEVEL="low"), "EFFORT_LEVEL is 'low'"),
+    ("one model for all", lambda s: s["env"].update(CLAUDE_CODE_SUBAGENT_MODEL_FORCE="1"), "MODEL_FORCE is '1'"),
+    ("effort cap", lambda s: s.update(maxEffortLevel="medium"), "json maxEffortLevel is 'medium'"),
+    ("effort cap for the model", lambda s: s["modelSettings"]["new-1"].update(maxEffortLevel="low"), "new-1.maxEffortLevel is 'low'"),
+    ("effort cap that caps nothing", lambda s: (s.update(maxEffortLevel="max"), s["modelSettings"]["new-1"].update(maxEffortLevel="max")), None),
     ("flag missing", lambda s: s.pop("switchModelsOnFlag"), "switchModelsOnFlag is None"),
     ("plain value missing", lambda s: s.pop("cleanupPeriodDays"), "cleanupPeriodDays is None"),
     ("null block", lambda s: s.update(modelSettings=None), "new-1.effortLevel is None"),
@@ -691,6 +695,13 @@ with tempfile.TemporaryDirectory() as tmp:
           entry("2026-01-02T09:00:00.000Z", None), entry(None, "2.1.3"))
     got = run.newest_desktop_version(Path(tmp))
     expect("desktop, by entry time", [] if got == ("2026-01-02T08:00:00.000Z", "2.1.2") else [str(got)], None)
+    # A picture at the end of the newest file: one line that is longer than the part of a file that is read first.
+    write("c.jsonl", 1767528000, entry("2026-01-04T08:00:00.000Z", "2.1.4"), {"type": "user", "picture": "x" * 9_000_000})
+    got = run.newest_desktop_version(Path(tmp))
+    expect("desktop, above a long line", [] if got == ("2026-01-04T08:00:00.000Z", "2.1.4") else [str(got)], None)
+    write("c.jsonl", 1767528000, {"type": "user", "picture": "x" * 1_500_000, **entry("2026-01-04T09:00:00.000Z", "2.1.5")})  # its fields come after the picture
+    got = run.newest_desktop_version(Path(tmp))
+    expect("desktop, in a long line", [] if got == ("2026-01-04T09:00:00.000Z", "2.1.5") else [str(got)], None)
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -698,6 +709,8 @@ with tempfile.TemporaryDirectory() as tmp:
     shell, path_before = run.hook_shell({}), os.environ["PATH"]
     run.hook_shell = lambda _: shell
     os.environ.update(PATH=str(root / "bin"), CLAUDE_CONFIG_DIR=str(root))
+    for name in ("CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "CLAUDE_CODE_EFFORT_LEVEL"):
+        os.environ.pop(name, None)  # a session of Claude Code sets the first two
     for entries in PORTABLE["hooks"].values():
         for one in entries:
             one["hooks"][0]["command"] = one["hooks"][0]["command"].replace("python3", f'"{Path(sys.executable).as_posix()}"').replace("$HOME/.claude", root.as_posix())
@@ -770,9 +783,16 @@ with tempfile.TemporaryDirectory() as tmp:
     put("hooks/secret-file-guard.py", "import time\ntime.sleep(3)\n")
     expect("local, guard hangs", run.trial_problems("s", changed(lambda s: hook(s).update(timeout=0.3))), "TimeoutExpired")
     healthy()
-    os.environ["CLAUDE_CODE_EFFORT_LEVEL"] = "low"
-    expect_run("local, effort in the environment", "--local", "set in the environment")
-    del os.environ["CLAUDE_CODE_EFFORT_LEVEL"]
+    for name, value, needle in (
+        ("CLAUDE_CODE_EFFORT_LEVEL", "low", "CLAUDE_CODE_EFFORT_LEVEL is set in the environment"),
+        ("CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "1", "MODEL_FORCE is set in the environment"),
+        ("CLAUDE_CODE_SUBAGENT_MODEL", "old-1", "'old-1' in the environment, but 'new-1' in settings.json"),
+        ("CLAUDE_CODE_SUBAGENT_MODEL", "new-1", None),
+        ("CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH", "3", "'3' in the environment, but '1' in settings.json"),
+    ):
+        os.environ[name] = value
+        expect_run(f"local, {name}={value} in the environment", "--local", needle)
+        del os.environ[name]
     if os.name == "posix":
         fake_claude("2.1.9", "echo 2.1.9; exit 1")
         expect_run("local, claude fails", "--local", "terminal claude version unknown")
