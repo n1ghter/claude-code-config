@@ -39,7 +39,8 @@ It covers one pipeline. The deny message does not name it on purpose: a blocked 
 the check off.
 
 Portable: Python 3.9 or later, standard library only; paths with / or \\ both match, so it works on macOS,
-Linux and Windows (Git Bash or PowerShell). Wire it for the tools Bash|Read|Grep|PowerShell. Wired with
+Linux and Windows (Git Bash or PowerShell). Wire it for the tools Bash|Read|Grep|PowerShell. A hook for Bash also
+gets the commands of the Monitor tool (Claude Code 2.1.314 or later), so Monitor needs no entry of its own. Wired with
 `onFailure: "block"` (settings.portable.json, needs Claude Code 2.1.295 or later), a crash, a timeout, a
 missing interpreter or an unparsable payload (exit 1) blocks the call instead of letting it through
 unchecked. The flip side: a guard that crashes on every call blocks every Bash/Read/Grep call, so edit it
@@ -82,7 +83,7 @@ IN_PROJECT = re.compile(r"(\./)?(?!(.*/)?x/)([ .-]*\w[\w .-]*/)+(?<!claude/)clau
 SECRET_VAR = re.compile(
     r"(\w*_)?(\w*(TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE)|SECRETS|PASSWORDS|COOKIE|CREDENTIALS?|CREDS|JWT|DSN|(API|ACCESS|AUTH)_?(KEY|TOKEN)S"
     r"|(API|ACCESS|PRIVATE|SSH|SIGNING|ENCRYPTION|MASTER|AUTH)_?KEY|(DB|DATABASE|MYSQL|POSTGRES|PG|REDIS|SMTP|MAIL|FTP|SSH|ADMIN|ROOT)_?PASS)\d*(_\w*)?", re.I)
-SECRET_VAR_UPPER = re.compile(r"([A-Z0-9_]+_)?(PAT|AUTH|AUTH_HEADER|AUTHORIZATION|CONNECTION_STRING)|[A-Z0-9_]+_(PASS|PWD|KEY|WEBHOOK)"
+SECRET_VAR_UPPER = re.compile(r"([A-Z0-9_]+_)?(PAT|AUTH|AUTH_HEADER|AUTHORIZATION|CONNECTION_STRING|CUSTOM_(HEADERS?|USER_AGENT))|[A-Z0-9_]+_(PASS|PWD|KEY|WEBHOOK)"
                               r"|([A-Z0-9_]+_)?(DATABASE|DB|REDIS|MONGO\w*|POSTGRES\w*|MYSQL|AMQP|RABBITMQ|BROKER|WEBHOOK)_UR[IL]")
 ABOUT_A_SECRET = re.compile(
     r".*_(COUNT|TOTAL|SUM|MAX|MIN|USED|USAGE|LIMIT|BUDGET|COST|RATIO|FILE|PATH|DIR|NAME|LEN|LENGTH|SIZE|DOMAIN|UR[IL]|HOST|ENDPOINT|TTL"
@@ -92,7 +93,7 @@ HARMLESS_KEY = re.compile(r"([A-Z0-9_]+_)?(CACHE|PRIMARY|FOREIGN|SORT|PARTITION|
                           r"|OBJECT|GROUP|MAP|INDEX|LOOKUP|CONFIG|REGISTRY|HOT|SHORTCUT)_KEY|(HAS|USE|IS|NO|SKIP|NEEDS?)_\w+")
 # Wider: a setting whose value may be shown must not even look secret.
 LOOKS_SECRET = re.compile(
-    r"(?i)TOKEN|SECRET|PASS|PWD|PAT$|KEY|CRED|COOKIE|AUTH|BEARER|DSN|JWT|CERT|SALT|SIGN|SESSION|WEBHOOK|PROXY|LICEN[CS]E|CONNECTION_?STR"
+    r"(?i)TOKEN|SECRET|PASS|PWD|PAT$|KEY|CRED|COOKIE|AUTH|BEARER|DSN|JWT|CERT|SALT|SIGN|SESSION|WEBHOOK|PROXY|LICEN[CS]E|CONNECTION_?STR|CUSTOM_(HEADER|USER_AGENT)"
     r"|(DATABASE|DB|REDIS|MONGO\w*|POSTGRES\w*|PG|MYSQL|AMQP|RABBIT\w*|BROKER|ELASTIC\w*|CACHE|QUEUE|SMTP|MAIL\w*|REPO\w*|GIT)_?UR[IL]$")
 
 

@@ -77,7 +77,7 @@ Only a branch or an old commit without a `.githooks` folder runs no hooks at all
 | toc | Every markdown file with a contents list is up to date |
 | allowlist | Every path the `.gitignore` allow-list names exists |
 | hooks | Every file in `hooks/` has a test in `checks/` and does what that expects |
-| wiring | `settings.portable.json` runs the guard on Bash, Read, Grep and PowerShell with `onFailure: "block"`, the mask after every call and before a Write, and the reminder at a new session; the first two with a timeout of at least 10 s. Only the guard may block when it fails. Each command is the hook and nothing else |
+| wiring | `settings.portable.json` runs the guard on Bash, Read, Grep and PowerShell with `onFailure: "block"` (Bash includes the commands of the Monitor tool), the mask after every call and before a Write, and the reminder at a new session; the first two with a timeout of at least 10 s. Only the guard may block when it fails. Each command is the hook and nothing else |
 | selftest | `checks/test_run.py`: every check above and every `--local` check fails when it should, the git hooks call them, and `bin/md-toc.py` changes nothing but the list |
 
 `hooks` and `selftest` take about a minute, so a commit or a push runs them only when it changes one of their files.

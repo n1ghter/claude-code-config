@@ -207,7 +207,7 @@ def sources(h):
 
 def environment(h):
     s = value(90)
-    for name in ("GITHUB_TOKEN", "DB_PASS", "MY_API_KEY", "SERVICE_PAT"):
+    for name in ("GITHUB_TOKEN", "DB_PASS", "MY_API_KEY", "SERVICE_PAT", "ANTHROPIC_CUSTOM_HEADERS", "WIKI_CUSTOM_USER_AGENT"):
         check(f"variable {name}", h.shown(f"= {s}", **{name: s}) == f"= [hidden: {name}]", h.shown(s, **{name: s}))
     for name in ("GREETING", "TOKEN_COUNT", "PRIMARY_KEY", "PWD"):
         check(f"harmless variable {name}", h.shown(s, **{name: s}) == s)
@@ -705,9 +705,9 @@ def speed(h):
     rows = {"structuredContent": [{"id": f"n{n}", "name": "some name", "state": "open"} for n in range(60_000)] + [{"token": value(7) + "7"}]}
     for tool, out, call in (("a big answer of an MCP server", rows, {}), ("a value of signs, nearly there", {"stdout": odd[:-1] * 400 + "z"}, {}), ("its spelling, nearly there", {"stdout": odd[:-1].replace("\\", "\\" * 4) * 400 + "z"}, {}),
                             ("a command like a book", {"stdout": "x"}, {"command": "cd /; " + " ".join(f"w{n}/x{n}" for n in range(30_000))}), ("a command with many patterns", {"stdout": "x"}, {"command": " ".join(f"'*/*/*/*/{n}*.env'" for n in range(200))})):
-        start = time.monotonic()
+        start = time.process_time()  # not the clock: a busy machine is not a slow hook
         answer = h.after(out, tool="mcp__a__b", call=call)
-        took = time.monotonic() - start
+        took = time.process_time() - start
         check(f"speed with {tool}", took < 8, f"{took:.1f} s")
         check(f"what it finds in {tool}", bool(answer) == (not call), str(answer)[:80])
     for name, line in (("backslashes", 'A="' + "\\" * 60_000), ("spaces", "A=x" + " " * 60_000 + "y"), ("@", "https://" + "a@" * 40_000 + " b"), ("one long word", "a" * 200_000), ("letters and =", "a=" * 60_000), ("small letters", "A_TOKEN=" + "ab-" * 60_000 + "1"),
