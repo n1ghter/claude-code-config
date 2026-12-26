@@ -16,12 +16,12 @@ Why the agents in this repository run on these models and efforts. The routing i
 
 | Piece | Runs on | Why |
 |---|---|---|
-| Opus Medium / High | Opus 5.6 at medium, high | Better than 5.5 at the same effort on all four benchmarks, and cheaper. Every task that touches code or needs the rules of a project |
+| Opus Medium / High | Opus 5.6 at medium, high | Better than 5.5 at the same effort on all four benchmarks, and cheaper. Every delegated task that touches code or needs the rules of a project |
 | Opus Low | Opus 5.6 low, without `CLAUDE.md`, memory and skills | Short work that needs none of the rules: checks against given criteria, evidence, texts. As good as medium in the benchmarks, and it starts almost empty |
-| Second review finder | Sonnet 5.6 high | A different model finds different defects; High is its rung for that |
+| Second review finder | Sonnet 5.6 high | A different model finds different defects. In my own paired comparison on the 5.5 models it had more true findings that nobody else had than a second Opus run, mostly small ones; High is its rung for that |
 | Refuter | Opus 5.6 low | One claim, a few reads. In my own comparison as accurate as 5.5 low |
 | Explore | Haiku 5.5 medium | Code search is cheap to check, and there is no Haiku 5.6 |
-| Main session | Opus 5.6 high | A saved effort belongs to one model ID; without a new entry the session drops to `medium` |
+| Main session | Opus 5.6 high | It does a connected piece of work itself: handing it to an agent was dearer and slower in my own comparison. A saved effort belongs to one model ID; without a new entry the session drops to `medium` |
 | Step above High | a new approach first, then `Agent_Opus_High` with per-call `effort: "max"` | Max helps on hard reasoning, hardly on ordinary pull requests |
 
 Tried and dropped: Extra High (0-2 points over High for 1.4-1.7x the $), Fable 5.2 as a step up (High scores below Opus 5.6 Low
@@ -29,7 +29,8 @@ on all four benchmarks at a multiple of the cost). Tried in October on the 5.5 m
 (it broke a stated interface contract that Opus Low kept) and Haiku as the refuter (no more accurate, at more tokens).
 
 **A second run finds a little more than a higher effort, and costs more.** That is the result of a small test of my own, and the
-difference was a few points. For a small budget raise the effort. When a miss is expensive, add a second run, best on another model.
+difference was a few points. High effort in turn found slightly more than medium, mostly small defects, so the finders stay at
+medium. For a small budget raise the effort. When a miss is expensive, add a second run, best on another model.
 
 ### What each agent may use
 
@@ -77,8 +78,8 @@ different versions of a benchmark cannot be compared. Of Opus 5.5 and Sonnet 5.5
 
 - **Opus 5.6 is almost flat from low to high.** Medium matches low for 1.05-1.13x the $. High adds about 2 points on three of the
   four for 1.33-1.51x.
-- **Max pays on hard reasoning, not on ordinary pull requests.** Against High: +8.8 on Materials for 17.8x the $, +0.3 on
-  FrontierCode for 7.0x.
+- **Max pays on hard reasoning, not on ordinary pull requests.** Against High: +8.8 on Materials for 17.8x the $, +4 on AA for
+  4.9x, +2.9 on CursorBench for 4.8x, +0.3 on FrontierCode for 7.0x.
 - **Effort levels do not map across models.** Opus 5.6 low scores higher than Opus 5.5 high on all four.
 - **Newer is not better at everything:** at max effort Opus 5.6 is below Opus 5.5 on two office-document benchmarks, GDPval-AA v2.1
   and AA-Briefcase v1.1.
